@@ -1,0 +1,8 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+
+# Kept local only: docs and the Postman collection
+*.md
+*.postman_collection.json
