@@ -7,6 +7,7 @@ import { currentUser } from "@/lib/session";
 
 const ERRORS: Record<string, string> = {
   setup: "XYZ isn't set up yet: add the Snip client ID and secret to xyz/.env.local (see .env.example).",
+  issuer: "Snip is running, but SNIP_ISSUER in xyz/.env.local doesn't match the address Snip gives itself. The XYZ terminal shows the right value.",
   unreachable: "Can't reach Snip right now. Is it running?",
   denied: "You didn't allow XYZ, so you're not signed in. You can try again any time.",
   expired: "That sign-in took too long or was started in another browser. Please try again.",

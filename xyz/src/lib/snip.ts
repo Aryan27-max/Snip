@@ -12,6 +12,13 @@ import type { Settings } from "./config";
 
 export class SnipError extends Error {}
 
+/** Snip answered, but calls itself by another issuer than SNIP_ISSUER: a setup mistake, not Snip being down. */
+export class WrongIssuer extends SnipError {
+  constructor(expected: string, actual: string) {
+    super(`SNIP_ISSUER is "${expected}", but Snip calls itself "${actual}". Put that in xyz/.env.local.`);
+  }
+}
+
 type Discovery = { issuer: string; authorization_endpoint: string; token_endpoint: string; jwks_uri: string };
 type Jwk = JsonWebKey & { kid?: string };
 
@@ -49,7 +56,7 @@ export async function discovery(s: Settings): Promise<Discovery> {
     throw new SnipError("Snip's discovery document is missing or incomplete.");
   }
   // OpenID Connect rule: the document must name the same issuer we asked. Otherwise SNIP_ISSUER is wrong.
-  if (body.issuer !== s.issuer) throw new SnipError(`SNIP_ISSUER should be "${body.issuer}" (that's what Snip calls itself).`);
+  if (body.issuer !== s.issuer) throw new WrongIssuer(s.issuer, body.issuer);
   discoveryCache = { value: body, until: Date.now() + HOUR };
   return body;
 }
