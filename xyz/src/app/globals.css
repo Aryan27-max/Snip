@@ -1,0 +1,148 @@
+/* XYZ: one dark stage, two slow glows, and things that rise into place. Plain CSS, no framework. */
+
+:root {
+  --bg: #07060d;
+  --card: rgba(255, 255, 255, 0.04);
+  --line: rgba(255, 255, 255, 0.09);
+  --text: #f4f2ff;
+  --muted: #a39fbd;
+  --violet: #8b5cf6;
+  --violet-soft: #c4b5fd;
+  --danger: #fca5a5;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); }
+body {
+  font-family: ui-sans-serif, -apple-system, "SF Pro Display", "Segoe UI", Inter, Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- The stage and its glows ---------- */
+.stage {
+  position: relative;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 32px 20px;
+  overflow: hidden;
+}
+.orb {
+  position: absolute;
+  width: 520px;
+  height: 520px;
+  border-radius: 50%;
+  filter: blur(90px);
+  opacity: 0.45;
+  pointer-events: none;
+}
+.orb-a { background: #7c3aed; top: -180px; left: -140px; animation: drift-a 18s ease-in-out infinite alternate; }
+.orb-b { background: #4f46e5; bottom: -200px; right: -160px; animation: drift-b 22s ease-in-out infinite alternate; }
+@keyframes drift-a { to { transform: translate(120px, 90px) scale(1.15); } }
+@keyframes drift-b { to { transform: translate(-110px, -70px) scale(1.1); } }
+
+/* ---------- Things rise into place, one after another ---------- */
+.rise { opacity: 0; animation: rise 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) forwards; }
+.d1 { animation-delay: 0.35s; }
+.d2 { animation-delay: 0.6s; }
+.d3 { animation-delay: 0.9s; }
+.d4 { animation-delay: 1.3s; }
+@keyframes rise {
+  from { opacity: 0; transform: translateY(14px); filter: blur(4px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+
+/* ---------- The sign-in card ---------- */
+.card {
+  position: relative;
+  width: 100%;
+  max-width: 420px;
+  padding: 40px 36px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--card);
+  backdrop-filter: blur(18px);
+  text-align: center;
+}
+.brand {
+  margin: 0 0 28px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.4em;
+  color: var(--violet-soft);
+}
+h1 { margin: 0; font-size: 30px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.2; }
+.lead { margin: 12px 0 32px; color: var(--muted); font-size: 15px; line-height: 1.6; }
+
+/* The button: a soft light sweeps across it now and then. */
+.snip-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  padding: 14px 20px;
+  border-radius: 14px;
+  background: #fff;
+  color: #14111f;
+  font-size: 15px;
+  font-weight: 600;
+  text-decoration: none;
+  overflow: hidden;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  box-shadow: 0 8px 30px rgba(139, 92, 246, 0.25);
+}
+.snip-btn:hover { transform: translateY(-2px); box-shadow: 0 14px 40px rgba(139, 92, 246, 0.4); }
+.snip-btn:active { transform: scale(0.98); }
+.snip-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 35%, rgba(139, 92, 246, 0.18) 50%, transparent 65%);
+  transform: translateX(-100%);
+  animation: sweep 4s ease-in-out 1.5s infinite;
+}
+@keyframes sweep { 30%, 100% { transform: translateX(100%); } }
+
+.error {
+  margin: 20px 0 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(252, 165, 165, 0.25);
+  border-radius: 12px;
+  background: rgba(252, 165, 165, 0.06);
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.footnote { position: absolute; bottom: 22px; color: var(--muted); font-size: 12px; opacity: 0.7; }
+
+/* ---------- Welcome ---------- */
+.welcome { position: relative; text-align: center; max-width: 640px; }
+.check { width: 72px; height: 72px; margin: 0 auto 28px; display: block; }
+.check circle { stroke: var(--violet); stroke-dasharray: 214; stroke-dashoffset: 214; animation: draw 0.9s ease-out forwards; }
+.check path { stroke: #fff; stroke-dasharray: 40; stroke-dashoffset: 40; animation: draw 0.4s ease-out 0.7s forwards; }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+.welcome h1 { font-size: clamp(32px, 6vw, 52px); }
+.welcome .big { margin: 10px 0 44px; font-size: clamp(18px, 3vw, 24px); color: var(--muted); line-height: 1.5; }
+.wordmark { display: block; margin: 0 auto; height: auto; animation: glow 4s ease-in-out 2s infinite alternate; }
+@keyframes glow { to { filter: drop-shadow(0 0 22px rgba(139, 92, 246, 0.55)); } }
+.signout {
+  margin-top: 48px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+.signout:hover { color: var(--text); }
+
+/* People who asked for less motion get everything in place, at once. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .rise { opacity: 1; }
+  .check circle, .check path { stroke-dashoffset: 0; }
+}
