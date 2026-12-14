@@ -5,4 +5,14 @@ __pycache__/
 
 # Kept local only: docs and the Postman collection
 *.md
+!README.md
 *.postman_collection.json
+
+# Local database backups (contain password hashes)
+backups/
+
+# Snip's private signing key for ID tokens (Login with Snip)
+keys/
+
+# pytest cache
+.pytest_cache/
