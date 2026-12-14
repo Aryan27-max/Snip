@@ -1,0 +1,131 @@
+@import "tailwindcss";
+/* Enter/exit animations: animate-in fade-in slide-in-from-bottom-4 … (used by the sign-in screen). */
+@import "tw-animate-css";
+
+/* dark: classes apply inside an element with class="dark" (the sign-in screen's night mode). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* The design's colours (from the Snip screens): a navy side panel, indigo buttons,
+   a light grey page and white cards. Use them as bg-navy, text-brand, border-line… */
+@theme inline {
+  --color-navy: #0f172a;
+  --color-navy-soft: #1e293b;
+  --color-brand: #4338ca;
+  --color-brand-dark: #3730a3;
+  --color-brand-soft: #eef0ff;
+  --color-page: #f6f7f9;
+  --color-line: #e5e7eb;
+  --color-ink: #111827;
+  --color-muted: #6b7280;
+  --font-sans: var(--font-inter);
+  --font-mono: var(--font-jetbrains);
+}
+
+/* The colour names shadcn-style components use (bg-primary, border-input, text-muted-foreground…),
+   pointed at the same Snip colours above. Only the components in src/components/ui/auth-ui.tsx
+   use these names, so the other pages look exactly as before. */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-panel: var(--panel);
+}
+
+:root {
+  --background: #ffffff;
+  --foreground: #111827; /* ink */
+  --primary: #4338ca; /* brand */
+  --primary-foreground: #ffffff;
+  --secondary: #eef0ff; /* brand-soft */
+  --secondary-foreground: #3730a3; /* brand-dark */
+  --accent: #eef0ff; /* brand-soft */
+  --accent-foreground: #4338ca; /* brand */
+  --muted-foreground: #6b7280; /* muted */
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #e5e7eb; /* line */
+  --input: #e5e7eb; /* line */
+  --ring: #4338ca; /* brand */
+  --panel: #f4f4f6; /* the picture panel beside the sign-in form */
+}
+
+/* Night mode of the sign-in screen (the day / night switch adds class="dark"). */
+.dark {
+  color-scheme: dark;
+  --background: #09090b;
+  --foreground: #fafafa;
+  --primary: #6366f1; /* brand, a little lighter so it reads on black */
+  --primary-foreground: #ffffff;
+  --secondary: #18181b;
+  --secondary-foreground: #e4e4e7;
+  --accent: #1c1c22;
+  --accent-foreground: #fafafa;
+  --muted-foreground: #a1a1aa;
+  --border: #27272a;
+  --input: #27272a;
+  --ring: #6366f1;
+  --panel: #111114;
+}
+
+body {
+  background: var(--color-page);
+  color: var(--color-ink);
+}
+
+/* Edge shows its own eye button in password boxes; the sign-in screen has its own. */
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear {
+  display: none;
+}
+
+/* The day / night sweep (components/ui/theme-toggle.tsx). While it runs, <html> has
+   data-theme-wipe="ltr" or "rtl": the new page is revealed through a soft-edged mask that
+   slides across the screen. The switch itself is left out of the sweep so its knob glides. */
+html[data-theme-wipe]::view-transition-old(root) {
+  animation: none;
+}
+html[data-theme-wipe]::view-transition-new(root) {
+  animation: theme-wipe-ltr 0.9s cubic-bezier(0.65, 0, 0.35, 1) both;
+  mask-image: linear-gradient(90deg, #000 44.4%, transparent 55.6%);
+  mask-size: 225% 100%; /* the soft edge enters at the first frame and leaves at the last */
+  mask-repeat: no-repeat;
+  mix-blend-mode: normal;
+}
+html[data-theme-wipe="rtl"]::view-transition-new(root) {
+  animation-name: theme-wipe-rtl;
+  mask-image: linear-gradient(270deg, #000 44.4%, transparent 55.6%);
+}
+html[data-theme-wipe]::view-transition-old(theme-toggle) {
+  display: none;
+}
+html[data-theme-wipe]::view-transition-new(theme-toggle),
+html[data-theme-wipe]::view-transition-group(theme-toggle) {
+  animation: none;
+}
+@keyframes theme-wipe-ltr {
+  from {
+    mask-position: 100% 0;
+  }
+  to {
+    mask-position: 0% 0;
+  }
+}
+@keyframes theme-wipe-rtl {
+  from {
+    mask-position: 0% 0;
+  }
+  to {
+    mask-position: 100% 0;
+  }
+}
