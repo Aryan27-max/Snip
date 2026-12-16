@@ -3,8 +3,12 @@
     companies ─┐
                ├─< users >── roles
                │     │
-               │     ├──< login_otps    (one pending login code per user)
+               │     ├──< sessions      (one row per signed-in browser; the cookie holds the secret)
+               │     ├──< login_otps    (one live 6-digit code per user per purpose)
                │     └──< magic_links   (one open invite link + one open reset link per user)
+               │
+               ├─< workspaces ─< links ─< clicks   (Phases 7–9: short links and their visits)
+               │                       ├─< link_shares, link_alerts   (Phase 10: one link for a Viewer; limit alerts)
                │
                └─< oauth_clients   (Snip Cloud projects: apps that use "Login with Snip")
                        ├──< oauth_redirect_uris   (where Snip may send the browser back)
@@ -16,7 +20,8 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, Uuid, func
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, Uuid, func, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -37,7 +42,7 @@ class Company(Base):
 
 
 class Role(Base):
-    """Four fixed rows: 1 admin, 2 maintainer, 3 user, 4 viewer."""
+    """Four fixed rows: 1 admin, 2 coordinator, 3 member, 4 viewer (renamed in migration 0006)."""
 
     __tablename__ = "roles"
 
@@ -49,10 +54,15 @@ class User(Base):
     """A person in a company.
 
     Life of a user:
-      1. invited   → row exists, is_active=False, no password, no company email
-      2. activated → clicked the invite link and set a password:
-                     is_active=True, company_email like ag2045@oracle.com is generated
-      3. (optional) first "Continue with Google" → google_sub is saved, linking their Google account
+      1a. signed up  → a company's first admin: row exists with a password, is_active=False until they
+                       type the 6-digit code we emailed (proves they own the inbox)
+      1b. invited    → row exists, is_active=False, no password, until they open the emailed link
+      2.  active     → can sign in with their work email
+      3.  (optional) first "Continue with Google" → google_sub is saved, linking their Google account
+      4.  (optional) disabled by an admin → is_active=False and disabled_at set: can't sign in by any path,
+                       every session ended; the row stays (for audit). "Enable" makes them active again.
+
+    email is the work email on the company's domain (riya@acme.in): sign-in, codes and links all use it.
     """
 
     __tablename__ = "users"
@@ -60,16 +70,18 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"))
     role_id: Mapped[int] = mapped_column(ForeignKey("roles.id"))
-    full_name: Mapped[str] = mapped_column(String(100))  # "Aryan Gupta" → initials "ag"
-    username: Mapped[str] = mapped_column(String(50), unique=True)  # unique across the whole app
-    personal_email: Mapped[str] = mapped_column(String(254), unique=True)  # real inbox: invites, codes, resets go here
-    company_email: Mapped[str | None] = mapped_column(String(254), unique=True)  # what you log in with; NULL until activated
-    password_hash: Mapped[str | None] = mapped_column(String(255))  # NULL until activated
+    full_name: Mapped[str] = mapped_column(String(100))
+    email: Mapped[str] = mapped_column(String(254), unique=True)  # work email, lowercase (CHECK in migration 0007)
+    password_hash: Mapped[str | None] = mapped_column(String(255))  # bcrypt; NULL until an invited person sets one
     google_sub: Mapped[str | None] = mapped_column(String(255), unique=True)  # Google's id for them; NULL until their first Google sign-in
     is_active: Mapped[bool] = mapped_column(Boolean, default=False)
     invited_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))  # NULL for a company's first admin
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # NULL unless an admin disabled them
+    disabled_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    disabled_reason: Mapped[str | None] = mapped_column(String(200))  # what the admin typed, e.g. "Left the company"
+    last_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # Shortcuts: user.company.name and user.role.name.
     # lazy="joined" loads them in the same query as the user.
@@ -77,14 +89,37 @@ class User(Base):
     role: Mapped[Role] = relationship(lazy="joined")
 
 
-class LoginOtp(Base):
-    """The 6-digit code emailed at login. At most one row per user (user_id is unique):
-    a new login or resend replaces it, and a correct code deletes it."""
+class Session(Base):
+    """One signed-in browser. The snip_session cookie holds a random secret; only its SHA-256 is here,
+    so a copy of this table can't be used to sign in. See services/sessions.py."""
 
-    __tablename__ = "login_otps"
+    __tablename__ = "sessions"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))  # from the request's context (database/tenant.py)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    signed_in_with: Mapped[str] = mapped_column(String(20))  # password, code, password+code, google, google+code, signup
+    user_agent: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # created_at + SESSION_HOURS
+
+    user: Mapped["User"] = relationship(lazy="joined")
+
+
+class LoginOtp(Base):
+    """An emailed 6-digit code. Its purpose says what it's for: signup, signin (code-only sign-in),
+    second_step (after a correct password) or reset (forgot password). One live code per user per
+    purpose: asking again replaces it, and a correct code deletes it."""
+
+    __tablename__ = "login_otps"
+    __table_args__ = (UniqueConstraint("user_id", "purpose"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))  # from the request's context (database/tenant.py)
+    purpose: Mapped[str] = mapped_column(String(20))
     code_hash: Mapped[str] = mapped_column(String(64))  # HMAC-SHA256 of the code, never the code itself
     attempts: Mapped[int] = mapped_column(default=0)  # wrong guesses so far
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # used for the resend cooldown
@@ -93,9 +128,10 @@ class LoginOtp(Base):
 
 class MagicLink(Base):
     """The secret inside an emailed link. Two kinds (purpose):
-      'invite' → sets the first password and activates the account (valid 48 hours)
-      'reset'  → sets a new password after "forgot password"          (valid 15 minutes)
-    At most one open link per user per purpose. Using a link deletes it.
+      'invite' → sets the first password and activates the account (valid 24 h, 48 h or 7 days)
+      'reset'  → an admin's "choose a new password" link             (valid 30 minutes)
+    One row per user per purpose: a new link replaces the old row. A used or revoked link keeps its
+    row (used_at / revoked_at), so the page can say why it no longer works.
     Only the SHA-256 hash is stored, never the token in the link."""
 
     __tablename__ = "magic_links"
@@ -103,12 +139,19 @@ class MagicLink(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))  # from the request's context (database/tenant.py)
     purpose: Mapped[str] = mapped_column(String(10))  # 'invite' or 'reset'
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # for the resend cooldown
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))  # the admin who sent it
+    note: Mapped[str | None] = mapped_column(String(300))  # the admin's personal note, shown in the invite email
+    resends: Mapped[int] = mapped_column(default=0)  # "Resend" presses since resends_since (at most 5 a day)
+    resends_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    user: Mapped[User] = relationship(lazy="joined")
+    user: Mapped[User] = relationship(lazy="joined", foreign_keys=[user_id])
 
 
 # ---------------------------------------------------------------------------------------------
@@ -144,6 +187,7 @@ class OAuthRedirectUri(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     oauth_client_id: Mapped[int] = mapped_column(ForeignKey("oauth_clients.id", ondelete="CASCADE"))
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))  # from the request's context (database/tenant.py)
     uri: Mapped[str] = mapped_column(String(500))
 
 
@@ -159,6 +203,7 @@ class ProjectMember(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     oauth_client_id: Mapped[int] = mapped_column(ForeignKey("oauth_clients.id", ondelete="CASCADE"))
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))  # from the request's context (database/tenant.py)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     role: Mapped[str] = mapped_column(String(10))  # 'admin' or 'viewer'
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -175,6 +220,7 @@ class OAuthCode(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     oauth_client_id: Mapped[int] = mapped_column(ForeignKey("oauth_clients.id", ondelete="CASCADE"))
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))  # from the request's context (database/tenant.py)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     code_hash: Mapped[str] = mapped_column(String(64), unique=True)
     redirect_uri: Mapped[str] = mapped_column(String(500))  # the swap must name the same address
@@ -194,5 +240,144 @@ class OAuthConsent(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     oauth_client_id: Mapped[int] = mapped_column(ForeignKey("oauth_clients.id", ondelete="CASCADE"))
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))  # from the request's context (database/tenant.py)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RateLimit(Base):
+    """One rate-limit counter for one fixed window (services/rate_limit.py; migration 0010).
+    Only used with RATE_LIMIT_BACKEND=postgres. Old windows are deleted by the worker's clean-up."""
+
+    __tablename__ = "rate_limits"
+
+    key: Mapped[str] = mapped_column(String(200), primary_key=True)  # "email:riya@acme.in", "ip:49.36.10.7", "user:12"
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    hits: Mapped[int] = mapped_column(default=1)
+
+
+class Workspace(Base):
+    """A group of links for one team or campaign (PRD FR-W1; migration 0012). Archiving keeps it, read-only."""
+
+    __tablename__ = "workspaces"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), server_default=text("snip_company()"))
+    name: Mapped[str] = mapped_column(String(60))
+    description: Mapped[str | None] = mapped_column(String(300))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    archived_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+    members: Mapped[list["WorkspaceMember"]] = relationship(back_populates="workspace", cascade="all, delete-orphan")
+
+
+class WorkspaceMember(Base):
+    """One person in one workspace, with their role there: coordinator, member or viewer (never above their
+    company role; Postgres checks that too)."""
+
+    __tablename__ = "workspace_members"
+
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))  # from the request's context
+    role: Mapped[str] = mapped_column(String(20))
+    added_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    workspace: Mapped[Workspace] = relationship(back_populates="members")
+    user: Mapped["User"] = relationship(foreign_keys=[user_id])
+
+
+class Link(Base):
+    """A short link (PRD FR-L1; migration 0013). Trash = deleted_at set; erased 30 days later by the worker.
+    The code never changes once made (the app's database role can't even UPDATE that column)."""
+
+    __tablename__ = "links"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))  # from the request's context
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    code: Mapped[str] = mapped_column(String(40))
+    destination: Mapped[str] = mapped_column(String(2048))
+    title: Mapped[str | None] = mapped_column(String(200))
+    tags: Mapped[list[str]] = mapped_column(ARRAY(String(30)), server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+    workspace: Mapped[Workspace] = relationship()
+    owner: Mapped["User"] = relationship(foreign_keys=[owner_id])
+
+
+class LinkEvent(Base):
+    """One change to a link, with who made it ("every change is logged with your name")."""
+
+    __tablename__ = "link_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))
+    link_id: Mapped[int] = mapped_column(ForeignKey("links.id", ondelete="CASCADE"))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    action: Mapped[str] = mapped_column(String(30))  # created / edited / owner_changed / trashed / restored / shared / unshared
+    detail: Mapped[dict] = mapped_column(JSONB, server_default="{}")  # e.g. {"destination": [old, new]}
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    user: Mapped["User | None"] = relationship(foreign_keys=[user_id])
+
+
+class Click(Base):
+    """One visit to a short link (Phase 9, migration 0014). Written by the redirect (postgres mode) or by the
+    worker from the Redis queue (redis mode). Never the visitor's IP address: only an HMAC of it."""
+
+    __tablename__ = "clicks"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))
+    link_id: Mapped[int] = mapped_column(ForeignKey("links.id", ondelete="CASCADE"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    referrer: Mapped[str] = mapped_column(String(100), server_default="direct")  # instagram, google, a host, direct
+    device: Mapped[str] = mapped_column(String(20), server_default="Other")  # iOS, Android, Windows, macOS, Linux, Other
+    country: Mapped[str | None] = mapped_column(String(2))  # 2 letters, from the proxy's header (COUNTRY_HEADER)
+    ip_hash: Mapped[str] = mapped_column(String(32))
+    is_bot: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))  # link-preview bots: not counted
+    queue_id: Mapped[str | None] = mapped_column(String(30))  # its Redis Stream id: saved once even if retried
+
+
+class LinkShare(Base):
+    """One link shared with one active Viewer until an end date (PRD Option B, FR-S1–S5; migration 0015).
+    Expired shares stop working by themselves: the read rule compares expires_at with now()."""
+
+    __tablename__ = "link_shares"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))
+    link_id: Mapped[int] = mapped_column(ForeignKey("links.id", ondelete="CASCADE"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))  # the Viewer
+    shared_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    link: Mapped[Link] = relationship()
+    user: Mapped["User"] = relationship(foreign_keys=[user_id])
+    sharer: Mapped["User | None"] = relationship(foreign_keys=[shared_by])
+
+
+class LinkAlert(Base):
+    """A link went over its per-code limit (5,000 a minute, all IPs) in this minute: its coordinators see it.
+    Written once per link per minute by the redirect, as "system" (migration 0015)."""
+
+    __tablename__ = "link_alerts"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))
+    link_id: Mapped[int] = mapped_column(ForeignKey("links.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20), server_default="code_limit")
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    link: Mapped[Link] = relationship()

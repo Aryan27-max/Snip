@@ -7,10 +7,13 @@ from middleware.logs import get_logger
 
 log = get_logger("database")
 
-# The engine holds a pool of open connections to Postgres.
+# The engine holds a pool of open connections to Postgres: DB_POOL_SIZE (20, the PRD's number) and no extra,
+# so under load the 21st request waits for a free connection (the load test watches for that).
 # timeout=3: if Postgres doesn't answer within 3 seconds, give up (we then return 503).
 # pool_pre_ping: check a saved connection still works before using it.
-engine = create_async_engine(config.DATABASE_URL, connect_args={"timeout": 3}, pool_pre_ping=True)
+engine = create_async_engine(
+    config.DATABASE_URL, connect_args={"timeout": 3}, pool_pre_ping=True, pool_size=config.DB_POOL_SIZE, max_overflow=0
+)
 
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 

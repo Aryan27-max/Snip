@@ -16,7 +16,7 @@ def run_migrations(connection):
 
 
 async def main():
-    engine = create_async_engine(config.DATABASE_URL)
+    engine = create_async_engine(config.MIGRATIONS_DATABASE_URL)  # the owner: snip_app can't change tables
     async with engine.connect() as connection:
         await connection.run_sync(run_migrations)
     await engine.dispose()
