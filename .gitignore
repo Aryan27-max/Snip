@@ -16,3 +16,8 @@ keys/
 
 # pytest cache
 .pytest_cache/
+
+# graphify knowledge graph (local only)
+graphify-out/
+# Local agent settings and graphify hooks (local only)
+.claude/
