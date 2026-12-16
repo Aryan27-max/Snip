@@ -1,0 +1,20 @@
+# Never sent to `docker build`: secrets, local data, and things the API image doesn't need.
+.env
+.env.*
+!.env.example
+keys/
+backups/
+.venv/
+**/__pycache__/
+.pytest_cache/
+.git/
+frontend/
+xyz/
+graphify-out/
+loadtest/results/
+*.md
+!README.md
+*.dump
+tests/
+loadtest/
+e2e/

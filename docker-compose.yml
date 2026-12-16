@@ -1,0 +1,149 @@
+# The whole Snip stack on one machine (PRD v1.1 "Operability"):  docker compose up --build
+#
+#   web       http://localhost:3000   the Snip app (Next.js); its /api/* goes to the api container
+#   api       http://localhost:8000   FastAPI: the API and the public short links  localhost:8000/<code>
+#   mailpit   http://localhost:8025   every email Snip sends (sign-in codes, invites) lands here
+#   worker    background jobs: saves queued clicks, clears old sessions, codes and Trash
+#   postgres, redis                   not published: only the containers reach them
+#   setup, migrate                    run once per start, then exit: make the secrets, upgrade the database
+#
+# Every published port is bound to 127.0.0.1: nothing here is reachable from other machines.
+# Other ports, e.g. when your own uvicorn already uses 8000:
+#   SNIP_API_PORT=8001 SNIP_WEB_PORT=3001 SNIP_MAIL_PORT=8026 docker compose up --build
+# Module 2 exactly as the PRD describes it (Postgres only, no Redis on the redirect path):
+#   REDIRECT_MODE=postgres RATE_LIMIT_BACKEND=postgres docker compose up --build
+# Start over with an empty database and new secrets:  docker compose down -v
+name: snip
+
+x-api-image: &api-image
+  build: .
+  image: snip-api:local
+  restart: unless-stopped
+  environment: &api-env
+    REDIS_URL: redis://redis:6379/0
+    SMTP_HOST: mailpit
+    SMTP_PORT: "1025"
+    APP_BASE_URL: http://localhost:${SNIP_WEB_PORT:-3000}
+    SHORT_LINK_BASE_URL: http://localhost:${SNIP_API_PORT:-8000}
+    REDIRECT_MODE: ${REDIRECT_MODE:-redis}
+    RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-redis}
+    # The web container's fixed address: the only proxy whose X-Forwarded-For is believed (client_ip()).
+    TRUSTED_PROXIES: 172.28.0.10
+    INVITE_RESEND_SECONDS: ${INVITE_RESEND_SECONDS:-60}  # the Playwright run lowers it to test Resend quickly
+    GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+    GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+
+services:
+  setup:
+    <<: *api-image
+    restart: "no"
+    user: "0:0"  # root, only to give each secret file to the user that reads it
+    entrypoint: ["python", "docker/make_secrets.py"]
+    command: []
+    volumes:
+      - db-secret:/run/snip-db
+      - app-secrets:/run/snip
+
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: snip
+      POSTGRES_DB: snip
+      POSTGRES_PASSWORD_FILE: /run/snip-db/postgres_password
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - db-secret:/run/snip-db:ro
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U snip -d snip"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [snip]
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "60", "1000", "--appendonly", "no"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [snip]
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SNIP_MAIL_PORT:-8025}:8025"
+    networks: [snip]
+
+  migrate:
+    <<: *api-image
+    restart: "no"
+    command: ["sh", "-c", "alembic upgrade head && python docker/set_app_password.py"]
+    volumes:
+      - db-secret:/run/snip-db:ro  # the owner's password: only this container and postgres get it
+      - app-secrets:/run/snip:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [snip]
+
+  api:
+    <<: *api-image
+    volumes:
+      - app-secrets:/run/snip:ro
+    ports:
+      - "127.0.0.1:${SNIP_API_PORT:-8000}:8000"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      mailpit: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    networks: [snip]
+
+  worker:
+    <<: *api-image
+    command: ["python", "-m", "worker"]
+    volumes:
+      - app-secrets:/run/snip:ro
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    networks: [snip]
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        API_URL: http://api:8000
+    image: snip-web:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SNIP_WEB_PORT:-3000}:3000"
+    depends_on:
+      api: { condition: service_healthy }
+    networks:
+      snip:
+        ipv4_address: 172.28.0.10
+
+networks:
+  snip:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+volumes:
+  pgdata:
+  redisdata:
+  db-secret:
+  app-secrets:
