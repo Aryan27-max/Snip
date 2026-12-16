@@ -1,0 +1,150 @@
+<!-- The written part of report.html (report.py puts it at the top). Every number comes from loadtest/results/. -->
+<h1>Snip load-test report</h1>
+<p class="sub">Module 2 scaling lab (PRD v1.1 §12, AC13) · 16 Dec 2026 · Postgres only, then Redis (Modules 3–4) on the same machine</p>
+
+<div class="box">
+<p><b>Short version.</b> Postgres-only Snip gives about <b>2,400 redirects a second</b> on this laptop, with p95 under 100 ms up to
+100 users. It <b>breaks between 100 and 500 users</b>. Throughput stays flat at about 2,100/s, p95 passes 500 ms and then 1 s, and
+<b>41–71% of redirects skip the rate limit</b>, because the check runs out of its 100 ms and fails open. The limit is the
+Python app's CPU: Postgres averaged fewer than 1 active connection. A single IP hitting a single link turns its two counter rows into a queue
+of row locks (up to 17 waiting at once). The fixed one-minute window lets <b>600 requests through in 4 seconds</b> against a 300/min
+limit. With the limiter, the link cache and the click queue in Redis, Snip gives <b>6,250/s</b> at 100 users (p95 27 ms), has no
+lock waits, and never skips more than 3% of limits. Every redirect's click was saved in every run (AC9).</p>
+<p><b>After three fixes</b> (counted skips, a larger waiting Redis pool, a sliding window) the burst lets through <b>300, not 600</b>,
+1,000 users in Redis mode give <b>5,662/s with p99 272 ms</b> (was 4,764/s and 2.3 s), and skipped checks now show on <code>/health</code>.
+In Postgres mode 72% of checks are still skipped at 1,000 users: that needs the limiter out of Postgres, not a code fix.</p>
+</div>
+
+<h2>Setup</h2>
+<ul>
+  <li>Apple M5, 10 cores, 16 GB, macOS 27.2. Postgres 18.7 as installed (shared_buffers 128 MB, synchronous_commit on,
+      max_connections 100, autovacuum every minute). Redis 8.</li>
+  <li>API: 4 uvicorn processes × <code>DB_POOL_SIZE=5</code> = 20 Postgres connections, the PRD's pool. <code>LOG_LEVEL=WARNING</code>:
+      the one-line-per-request log is off, because at this rate it costs CPU.</li>
+  <li>Throwaway database <code>snip_load</code> with 1,000 links, and Redis database 14. Each run starts by emptying <code>rate_limits</code> and <code>clicks</code>.</li>
+  <li>Load (<code>loadtest/load.py</code>): closed-loop virtual users on keep-alive connections. Each user sends its next request as
+      soon as the answer arrives, with no think time. Every request comes from a <b>new random IP</b> (the worst case for
+      <code>rate_limits</code> rows) and goes to a random link, except in runs 2 and 5. The client runs on the same machine and used
+      15–60% of one core. A sampler reads <code>pg_stat_activity</code> every 0.5 s and the table statistics every 2 s.</li>
+  <li>Each number comes from one run. The laptop was on power with nothing else heavy running.</li>
+</ul>
+
+<h2>AC13 at a glance</h2>
+<div class="scroll"><table>
+<thead><tr><th>Postgres only</th><th class="num">10 users</th><th class="num">100 users</th><th class="num">500 users</th><th class="num">1,000 users (5 min)</th></tr></thead>
+<tbody>
+<tr><td>Requests per second</td><td class="num">2,332</td><td class="num">2,442</td><td class="num">2,082</td><td class="num">2,103</td></tr>
+<tr><td>p50 / p95 (ms)</td><td class="num">4.2 / 5.4</td><td class="num">32 / 97</td><td class="num">215 / 501</td><td class="num">445 / 1,015</td></tr>
+<tr><td>DB connections in use (avg active / max open)</td><td class="num">0.7 / 20</td><td class="num">0.8 / 20</td><td class="num">1.3 / 20</td><td class="num">0.6 / 20</td></tr>
+<tr><td>Row-lock waits</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>Dead tuples in rate_limits at the end</td><td class="num">701</td><td class="num">649</td><td class="num">1,021</td><td class="num">349</td></tr>
+<tr><td>Redirects that skipped the rate limit</td><td class="num">0</td><td class="num">89 (0.1%)</td><td class="num">51,433 (41%)</td><td class="num">447,269 (71%)</td></tr>
+<tr><td>Clicks saved (AC9)</td><td class="num">all 139,926</td><td class="num">all 146,545</td><td class="num">all 124,455</td><td class="num">all 624,347</td></tr>
+</tbody></table></div>
+<p><b>Where it broke:</b> between 100 and 500 users. More users only made the queue longer: throughput stayed at about 2,100/s
+while latency grew with the number of users. That is a closed loop at saturation: 500 users ÷ 2,100/s ≈ 240 ms of waiting each. The
+first thing to fail was not Postgres but the rate limit, which stopped being enforced (below). The only errors at 500 and 1,000 users happened in the first second,
+when all the connections open at once. macOS queues at most 128 waiting connections (<code>kern.ipc.somaxconn</code>), so the overflow
+is refused and those users reconnect. After that second there were none.</p>
+
+<h2>What the runs found</h2>
+<ol>
+  <li><b>The Python app's CPU was the limit, not Postgres.</b> At every level the 4 API processes used about 380% (all the CPU they can use),
+      while Postgres used 1–1.5 cores out of 10, with fewer than 1 active connection on average. One API process instead of four: 1,166/s, at 99% of one core.</li>
+  <li><b>Under load, rate limits silently stop.</b> A redirect's counter check gets 100 ms (<code>RATE_LIMIT_TIMEOUT_MS</code>),
+      and the redirect limiter fails open, so that a slow counter never takes links down. With the processes' CPU full, the
+      answer from Postgres arrives in time, but the event loop picks it up too late. At 500 users 41% of redirects went through with no
+      limit check, and at 1,000 users 71%. The latency numbers alone don't show this, so the count comes from the API's warnings
+      (<code>loadtest/limiter_log.py</code>). This is a security issue: overloading Snip turns its limits off.</li>
+  <li><b>The hot row.</b> One IP and one link (run 2): every request updates the same two <code>rate_limits</code> rows. In 60 s the
+      sampler saw 1,461 waiting connections (<code>Lock:transactionid</code>), up to 17 at once. See Q1.</li>
+  <li><b>The burst.</b> 50 users on one IP, from second :58 to :02 (run 5): 600 redirects allowed in 4 seconds, 2× the 300/min
+      limit, in both modes. The limiter counts per calendar minute, so a full minute's allowance is spent just before :00 and
+      again just after. The client's split of before/after :00 (301/299, 320/280) is by send time, but the total is exactly 2 × 300.</li>
+  <li><b>Dead tuples stay low.</b> 99% of the counter updates were HOT (170,091 of 171,186 in run 4). <code>hits</code> isn't
+      indexed, so the new row version stays on the same page and is pruned there. Autovacuum ran about once a minute. The exception was
+      run 2, where every update hits the same 2 rows: 8,971 dead tuples.</li>
+  <li><b>Redis mode</b> (limiter and link cache in Redis, clicks queued for the worker): 6,513/s at 10 users (p95 2.1 ms), 6,254/s at
+      100 (p95 27 ms), 5,940/s at 500 (p95 115 ms), 4,764/s at 1,000 (p95 223 ms, p99 2.3 s). Postgres used under 0.2 cores, with 0.01–0.04 commits
+      per redirect, because the worker saves clicks in batches. No lock waits even on the hot row (11,689/s, nearly all of it 429s).</li>
+  <li><b>Redis ran out of client connections at 1,000 users.</b> redis-py allows 100 connections per process by default. With
+      about 250 requests in flight per process, 38,413 link lookups and 9,947 clicks fell back to Postgres
+      (<code>MaxConnectionsError</code>), and 3% of limit checks were skipped. Nothing was lost: falling back is what it is designed to do. But a
+      larger pool (or a blocking pool with a short wait) would keep them on Redis.</li>
+  <li><b>AC9 holds.</b> Every redirect the client received has its click row, in every run, and none were lost. Run 4 in Redis mode saved 9 more clicks
+      than the client received 302s. Most likely those are redirects whose answer was lost in the first-second connection errors.</li>
+</ol>
+
+<h2>Q1–Q5</h2>
+<h3>Q1 · Why does one campus IP slow down users on other IPs too?</h3>
+<p>All requests from that IP update the same <code>rate_limits</code> row (the IP's counter for this minute), and those for one
+link also share the link's counter. An UPDATE holds the row's lock until its transaction commits, which includes flushing WAL to
+disk, so they run one at a time: 1,461 lock-wait samples, up to 17 waiting at once (run 2). Each waiting transaction holds one of the 20
+pooled connections. In run 2 an average of 15.1 connections were busy, against 0.8 with many IPs. So a request from any other IP waits
+first for a free connection, behind the queue for a row it doesn't even use. A 429 doesn't help: the counter is incremented before
+the answer, so an IP that is over its limit still takes the lock on every request. In Redis, <code>INCR</code> is atomic and takes no
+lock, and run 2 had 0 waits.</p>
+
+<h3>Q2 · Each redirect does 2 writes. What is the maximum redirects per second your laptop's Postgres can take?</h3>
+<p>Measured end to end: <b>2,442 redirects a second</b> (100 users), each with 3 transactions (2.98 commits per redirect: the counter upsert,
+the link lookup and the click insert), about 7,300 commits a second. Postgres itself was not at its limit: 1.5 of 10 cores, under 1 active
+connection on average, few WAL waits. The ceiling came from the 4 Python processes (380% CPU). Taking the limiter out of Postgres
+(Q5) reached 3,104/s with Postgres at 1 core, so Postgres alone can take more than that. To find its real ceiling, the API would need more machines or processes than
+this laptop has.</p>
+
+<h3>Q3 · What happens to rate_limits if the clean-up job stops for a day?</h3>
+<p>It only grows. Every minute adds one row per IP and one per link that was clicked. The Postgres runs had no worker, so no clean-up:
+10 users for 1 minute with random IPs left 141,386 rows (18.6 MB, about 130 bytes per row with its index). A day at that rate is about 200 million
+rows (about 26 GB). A realistic campaign with 5,000 different IPs a minute would add about 7 million rows (about 1 GB). The limits stay correct,
+because each row belongs to its own minute and old ones are never read. But once the table and its index no longer fit in memory (shared_buffers is 128 MB), each upsert reads
+from disk, gets slower, and runs into the 100 ms timeout, so limits start to be skipped (finding 2). When the job comes back, one DELETE
+removes a day of rows in a single transaction: a large burst of WAL, dead tuples and vacuum work. Delete in batches instead, or partition by hour
+and drop old partitions.</p>
+
+<h3>Q4 · Would an UNLOGGED table help? What do you lose?</h3>
+<p>Measured, with 100 users: <b>2,848/s instead of 2,442 (+17%)</b>, p95 71 ms instead of 97, and WAL per redirect 0.44 KB
+instead of 0.90, so half the WAL was the counters. What you lose: after a crash Postgres empties the table, so every counter
+starts again and everyone gets one fresh minute. It isn't copied to replicas, so a standby that takes over starts empty and read
+replicas can't see it. It isn't in physical backups. For counters that live one minute that's acceptable. It doesn't fix the hot
+row: the row locks are the same.</p>
+
+<h3>Q5 · Which of the three Postgres calls would you move out first, and to what?</h3>
+<p><b>The rate-limit upsert, to Redis</b> (<code>INCR</code> + <code>EXPIRE</code>). It is the call that writes on every request,
+locks the hot row (Q1), makes dead tuples and needs the clean-up job (Q3). Measured with only it moved: <b>3,104/s (+27%)</b>,
+p50 24 ms instead of 32, commits per redirect 2.98 → 1.98, WAL per redirect 0.90 → 0.40 KB, Postgres CPU 146% → 106%. Next the click insert,
+to a Redis queue that a worker saves in batches. Then the lookup, to a cache. With all three moved: 6,254/s, 2.6×.</p>
+
+<h2>After the fixes</h2>
+<p>Three of the changes below are now made. Runs 4 (1,000 users, 5 min) and 5 (the burst) were repeated with the same settings:</p>
+<ul>
+  <li><b>Skipped checks are counted.</b> <code>/health</code> shows <code>limit_checks_skipped</code> and <code>limit_checks_refused</code>
+      for the process that answers. The warning is written at most once a second, with how many were let through in that second and since start,
+      instead of one line per skipped request. In Postgres mode the log went from one line per skip (about 447,000 lines in run 4) to 1,200 lines.</li>
+  <li><b>The Redis pool waits.</b> Up to 500 connections per process (<code>REDIS_MAX_CONNECTIONS</code>), and a request that finds them all busy
+      waits up to 100 ms (<code>REDIS_POOL_WAIT_MS</code>) instead of failing at once. <code>MaxConnectionsError</code>: 0 (was 38,413 link lookups and
+      9,947 clicks). 7,502 link lookups and 227 clicks still fell back to Postgres after the 100 ms Redis timeout, and nothing was lost.</li>
+  <li><b>Sliding window.</b> A limit now counts this minute plus the share of the last minute that is still inside the last 60 seconds.
+      The burst at :58–:02 let through <b>300</b> in both modes (was 600), exactly the limit.</li>
+</ul>
+<div class="scroll"><table>
+<thead><tr><th>Run 4, 1,000 users</th><th class="num">Postgres before</th><th class="num">Postgres after</th><th class="num">Redis before</th><th class="num">Redis after</th></tr></thead>
+<tbody>
+<tr><td>Requests per second</td><td class="num">2,103</td><td class="num">2,699</td><td class="num">4,764</td><td class="num">5,662</td></tr>
+<tr><td>p50 / p95 / p99 (ms)</td><td class="num">445 / 1,015 / 1,370</td><td class="num">343 / 761 / 1,033</td><td class="num">153 / 223 / 2,296</td><td class="num">172 / 236 / 272</td></tr>
+<tr><td>Redirects that skipped the rate limit</td><td class="num">71%</td><td class="num">72%</td><td class="num">3%</td><td class="num">1% (9,162)</td></tr>
+<tr><td>Burst (run 5): allowed in 4 s, limit 300</td><td class="num">600</td><td class="num">300</td><td class="num">600</td><td class="num">300</td></tr>
+</tbody></table></div>
+<p>Postgres mode got 28% faster, most likely because it no longer writes one warning line per skipped check: at 2,000 skips a second that
+logging cost CPU in the processes that were already full. The share skipped didn't change, because its cause is the processes' CPU (finding 2).
+Redis mode's p99 dropped from 2.3 s to 272 ms because requests now wait briefly for a connection instead of falling back to Postgres.
+One behaviour change: a limit that was hit now clears gradually. Retry-After is the time until one more request fits, so a redirect gets 61 s instead
+of 60, and after 5 failed sign-ins the wait can be up to 20 minutes (was up to 15), because the old tries keep counting while they slide out.</p>
+
+<h2>What to change</h2>
+<ol>
+  <li>Keep the limiter in Redis (Modules 3–4). In Postgres mode, at least make <code>rate_limits</code> UNLOGGED. This is the only fix for the 72% skipped in Postgres mode.</li>
+  <li><s>Make skipped limit checks visible</s>: done (<code>/health</code> and a once-a-second warning). Still to decide: alerting, and per route whether skipping is acceptable. For sign-in it already isn't (it fails closed).</li>
+  <li><s>Give the Redis client a bigger pool</s>: done (500 per process, waiting up to 100 ms).</li>
+  <li><s>Use a sliding-window counter</s>: done. The :59 → :00 burst no longer doubles the limit.</li>
+  <li>Clean up <code>rate_limits</code> in batches, or by dropping hourly partitions. (The clean-up now keeps two minutes' worth of blocks, because the sliding window reads the previous one.)</li>
+</ol>
