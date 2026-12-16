@@ -1,6 +1,6 @@
 "use client";
 
-// The admin's workspace (tenant): GET /companies/me
+// The admin's company (tenant): GET /companies/me. (Workspaces, the groups of links, are a different thing: /workspaces.)
 
 import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
@@ -18,7 +18,7 @@ type Company = {
   pending_invites: number;
 };
 
-export default function WorkspacePage() {
+export default function CompanyPage() {
   const session = useSession({ adminOnly: true });
   const [company, setCompany] = useState<Company | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -34,14 +34,14 @@ export default function WorkspacePage() {
 
   return (
     <AppShell session={session} variant="admin">
-      <h1 className="text-3xl font-bold">Workspace</h1>
+      <h1 className="text-3xl font-bold">Company</h1>
       <p className="mt-1 text-sm text-muted">Your company is one tenant. Nobody outside it can see its users.</p>
       {error && <div className="mt-4"><Alert>{error}</Alert></div>}
       {company && (
         <Card className="mt-6 max-w-2xl divide-y divide-line text-sm">
           <Row label="Name" value={company.name} />
           <Row label="Email domain" value={`@${company.domain}`} mono />
-          <Row label="Tenant ID" value={company.tenant_id} mono hint="Inside every token. The API checks it on every request." />
+          <Row label="Tenant ID" value={company.tenant_id} mono hint="Your company's id. Every request is checked against it." />
           <Row label="Created" value={formatDate(company.created_at)} />
           <Row label="Active users" value={String(company.active_users)} />
           <Row label="Waiting for activation" value={String(company.pending_invites)} />

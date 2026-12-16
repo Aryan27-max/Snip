@@ -165,8 +165,8 @@ export function Alert({ tone = "error", children }: { tone?: "error" | "success"
 
 const ROLE_BADGE: Record<string, string> = {
   admin: "bg-navy text-white",
-  maintainer: "bg-indigo-50 text-brand",
-  user: "border border-line bg-white text-ink",
+  coordinator: "bg-indigo-50 text-brand",
+  member: "border border-line bg-white text-ink",
   viewer: "border border-line bg-white text-muted",
 };
 
@@ -178,8 +178,11 @@ export function RoleBadge({ role }: { role: string }) {
 
 const STATUS_BADGE: Record<string, { label: string; style: string }> = {
   active: { label: "Active", style: "border-emerald-200 bg-emerald-50 text-emerald-700" },
-  waiting: { label: "Waiting for activation", style: "border-amber-200 bg-amber-50 text-amber-800" },
-  expired: { label: "Invite link expired", style: "border-red-200 bg-red-50 text-red-700" },
+  invited: { label: "Invite not accepted", style: "border-amber-200 bg-amber-50 text-amber-800" },
+  invite_sent: { label: "Invite sent", style: "border-amber-200 bg-amber-50 text-amber-800" },
+  invite_expired: { label: "Invite expired", style: "border-red-200 bg-red-50 text-red-700" },
+  invite_revoked: { label: "Invite revoked", style: "border-line bg-gray-100 text-muted" },
+  disabled: { label: "Disabled", style: "border-gray-300 bg-gray-100 text-gray-700" },
 };
 
 export function StatusBadge({ status }: { status: string }) {

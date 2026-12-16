@@ -1,7 +1,7 @@
 "use client";
 
 // Snip Cloud: the company's projects. Each project is one app that offers "Login with Snip".
-//   GET /cloud/projects → the list (admins and maintainers only)
+//   GET /cloud/projects → the list (admins and coordinators only)
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -9,11 +9,12 @@ import { api, ApiError } from "@/lib/api";
 import type { ProjectSummary } from "@/lib/cloud";
 import { formatDate } from "@/lib/rules";
 import { useSession } from "@/lib/useSession";
+import { rolesFor } from "@/lib/permissions";
 import { AppShell } from "@/components/AppShell";
 import { Alert, ButtonLink, Card, PageLoading } from "@/components/ui";
 
 export default function CloudProjectsPage() {
-  const session = useSession({ roles: ["admin", "maintainer"] });
+  const session = useSession({ roles: rolesFor("use_snip_cloud") });
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 

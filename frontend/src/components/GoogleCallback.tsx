@@ -6,7 +6,9 @@
 //   /login/google?error=access_denied&state=... → the person pressed Cancel at Google
 //
 // The backend checks state against its cookie, swaps the code for Google's ID token, checks that,
-// and finds the Snip user. We get the same answer as after the emailed code and save it the same way.
+// and finds the Snip user. Then either:
+//   signed in (the backend set the session cookie), like a password sign-in, or
+//   for admins, an emailed code first → POST /api/auth/login/verify { email, otp, step: "google" }
 // Looks: the sign-in screen's split layout; the dial settles while we wait and lines up once signed in.
 
 import dynamic from "next/dynamic";
@@ -16,10 +18,10 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { googleDoor, type Door } from "@/lib/google";
-import { saveSession, type User } from "@/lib/session";
+import { saveSession, type SignedIn } from "@/lib/session";
 import { useMediaQuery, useReducedMotion } from "@/lib/useReducedMotion";
 import { useTheme } from "@/lib/theme";
-import { AuthUI, Button, Notice } from "./ui/auth-ui";
+import { AuthUI, Button, Label, Notice, OtpInput } from "./ui/auth-ui";
 import { ThemeToggle } from "./ui/theme-toggle";
 import { Logo } from "./ui";
 import { GoogleButton } from "./GoogleButton";
@@ -27,7 +29,9 @@ import type { DialStage } from "./DialScene";
 
 const DialScene = dynamic(() => import("./DialScene"), { ssr: false });
 
-type Verified = { message: string; access_token: string; expires_in_minutes: number; user: User };
+// Signed in, or (admins) "now type the code we emailed".
+type CodeNeeded = { message: string; otp_required: true; email: string };
+type CallbackResult = SignedIn | CodeNeeded;
 
 // What Google may put in ?error= (the rest are rare setup problems).
 const GOOGLE_ERRORS: Record<string, string> = {
@@ -42,7 +46,10 @@ export function GoogleCallback() {
   const wide = useMediaQuery("(min-width: 1024px)");
   const theme = useTheme();
   const [door, setDoor] = useState<Door>("member");
-  const [status, setStatus] = useState<"working" | "done" | "failed">("working");
+  const [status, setStatus] = useState<"working" | "code" | "done" | "failed">("working");
+  const [codeNeeded, setCodeNeeded] = useState<CodeNeeded | null>(null);
+  const [code, setCode] = useState("");
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [shake, setShake] = useState(0);
   const started = useRef(false); // React runs effects twice in development; a Google code works only once
@@ -71,22 +78,51 @@ export function GoogleCallback() {
     }
 
     // 1. Hand Google's one-time code to our backend (the browser sends the snip_google_login cookie along).
-    api<Verified>("/auth/google/callback", { method: "POST", body: { code, state } })
-      .then((result) => {
-        // 2. The admin door only lets admins in, as with a password.
-        if (usedDoor === "admin" && result.user.role !== "admin") {
-          throw new ApiError(403, "NOT_AN_ADMIN", "This account isn't an admin. Use the member sign-in instead.");
+    api<CallbackResult>("/auth/google/callback", { method: "POST", body: { code, state } })
+      .then(async (result) => {
+        if ("otp_required" in result) {
+          // 2a. An admin: Google was step one, now the emailed code.
+          setCodeNeeded(result);
+          setStatus("code");
+          return;
         }
-        // 3. Same session as any other sign-in. Let the dial line up for a moment, then go in.
-        saveSession(result.access_token, result.user, result.expires_in_minutes, "google");
-        setStatus("done");
-        const next = usedDoor === "admin" ? "/admin/users" : "/home";
-        setTimeout(() => router.replace(next), reduced ? 200 : 1400);
+        await finish(result, usedDoor);
       })
       .catch(fail);
-  }, [params, reduced, router]);
+    // finish is the same for the whole page; it's left out of the list on purpose
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params]);
 
-  const stage: DialStage = status === "done" ? "open" : status === "working" ? "unlocking" : "locked";
+  // 2b/3. Signed in. The admin door only lets admins in, as with a password.
+  async function finish(result: SignedIn, usedDoor: Door) {
+    if (usedDoor === "admin" && result.user.role !== "admin") {
+      await api("/auth/logout", { method: "POST" }).catch(() => undefined); // end the session the backend just started
+      throw new ApiError(403, "NOT_AN_ADMIN", "This account isn't an admin. Use the member sign-in instead.");
+    }
+    saveSession(result);
+    setStatus("done");
+    const next = usedDoor === "admin" ? "/admin/users" : "/home";
+    setTimeout(() => router.replace(next), reduced ? 200 : 1400);
+  }
+
+  async function submitCode(event: React.FormEvent) {
+    event.preventDefault();
+    if (!codeNeeded) return;
+    setError(null);
+    setLoading(true);
+    try {
+      const body = { email: codeNeeded.email, otp: code, step: "google" };
+      await finish(await api<SignedIn>("/auth/login/verify", { method: "POST", body }), door);
+    } catch (e) {
+      setError(e as ApiError);
+      setShake((n) => n + 1);
+      if ((e as ApiError).error === "CODE_LOCKED") setStatus("failed"); // start again with Google
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const stage: DialStage = status === "done" ? "open" : status === "working" || status === "code" ? "unlocking" : "locked";
   const signInPage = door === "admin" ? "/admin/login" : "/login";
 
   return (
@@ -110,6 +146,25 @@ export function GoogleCallback() {
             <p className="mt-2 text-sm text-muted-foreground" role="status">
               Checking your Google account with Snip…
             </p>
+          </>
+        )}
+
+        {status === "code" && codeNeeded && (
+          <>
+            <h1 className="text-3xl font-semibold tracking-tight">One more step</h1>
+            <p className="mt-2 text-sm leading-relaxed text-muted-foreground" role="status">
+              {codeNeeded.message} Admins always sign in with two steps.
+            </p>
+            <form onSubmit={submitCode} className="mt-10 space-y-5">
+              <Label htmlFor="otp" className="sr-only">
+                6-digit code
+              </Label>
+              <OtpInput id="otp" name="otp" value={code} onChange={setCode} invalid={!!error} shakeKey={shake} autoFocus required />
+              {error && <Notice>{error.message}</Notice>}
+              <Button type="submit" size="lg" className="w-full" loading={loading} disabled={code.length !== 6}>
+                Verify
+              </Button>
+            </form>
           </>
         )}
 

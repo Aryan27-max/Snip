@@ -1,50 +1,65 @@
 "use client";
 
-// Design page 1: "Create your workspace". The first person becomes the admin.
-// POST /companies/register → { name, domain, admin: { full_name, username, personal_email } }
-// The admin starts INACTIVE: the backend emails an invite link to the personal email.
+// Design page 1: "Create your workspace". The first person becomes the company's admin (PRD FR-A1).
+//   1. company name, your name, work email, password → POST /auth/signup         (a 6-digit code is emailed)
+//   2. the code                                       → POST /auth/signup/verify  (account active, signed in)
+//   "Send a new code"                                 → POST /auth/signup/resend  (60-second cooldown)
+// The company's domain comes from the work email: riya@acme.in → acme.in. Free addresses (gmail.com…) can't
+// start a company, and a domain that already has one is told to ask its admin for an invite.
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import { DOMAIN_RE, USERNAME_RE } from "@/lib/rules";
+import { emailDomain, isPublicDomain, passwordChecks, personalParts } from "@/lib/rules";
+import { saveSession, type SignedIn } from "@/lib/session";
 import { Alert, Button, Field, Logo } from "@/components/ui";
 
-type Registered = { message: string; company: { name: string; domain: string } };
+type Started = { message: string; otp_expires_in_minutes: number };
+
+const RESEND_SECONDS = 60; // OTP_RESEND_SECONDS on the backend
 
 const STEPS = [
-  { title: "Your workspace", text: "Name, company domain, you" },
-  { title: "Check your email", text: "Open the activation link" },
-  { title: "Set your password", text: "You get your company email" },
-  { title: "Sign in", text: "Password + emailed code" },
+  { title: "Your company", text: "Name, you, your work email" },
+  { title: "Confirm your email", text: "Type the 6-digit code" },
+  { title: "Invite your team", text: "Coordinators, members, viewers" },
 ];
 
 export default function SignupPage() {
-  const [form, setForm] = useState({ full_name: "", username: "", personal_email: "", name: "", domain: "" });
+  const router = useRouter();
+  const [form, setForm] = useState({ company_name: "", full_name: "", email: "", password: "", confirm_password: "" });
+  const [code, setCode] = useState("");
+  const [started, setStarted] = useState<Started | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [done, setDone] = useState<Registered | null>(null);
+  const [resendIn, setResendIn] = useState(0); // seconds until "Send a new code" works
 
-  const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) =>
-    setForm({ ...form, [key]: key === "domain" || key === "username" ? e.target.value.toLowerCase() : e.target.value });
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const timer = setTimeout(() => setResendIn((n) => n - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [resendIn]);
 
-  const domainOk = DOMAIN_RE.test(form.domain);
-  const usernameOk = USERNAME_RE.test(form.username);
+  const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [key]: e.target.value });
 
-  async function submit(event: React.FormEvent) {
+  const domain = form.email.includes("@") ? emailDomain(form.email) : "";
+  const publicDomain = !!domain && isPublicDomain(domain);
+  const checks = passwordChecks(form.password, form.confirm_password, personalParts(form.email.split("@")[0], form.full_name, form.company_name, domain));
+  const ready = !!domain && !publicDomain && checks.every((c) => c.ok);
+
+  async function start(event: React.FormEvent) {
     event.preventDefault();
     setError(null);
     setLoading(true);
     try {
-      const result = await api<Registered>("/companies/register", {
+      const result = await api<Started>("/auth/signup", {
         method: "POST",
-        body: {
-          name: form.name.trim(),
-          domain: form.domain.trim(),
-          admin: { full_name: form.full_name.trim(), username: form.username.trim(), personal_email: form.personal_email.trim() },
-        },
+        body: { ...form, company_name: form.company_name.trim(), full_name: form.full_name.trim(), email: form.email.trim() },
       });
-      setDone(result);
+      setStarted(result);
+      setInfo(result.message);
+      setResendIn(RESEND_SECONDS);
     } catch (e) {
       setError((e as ApiError).message);
     } finally {
@@ -52,17 +67,43 @@ export default function SignupPage() {
     }
   }
 
-  const step = done ? 2 : 1;
+  async function verify(event: React.FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      const result = await api<SignedIn>("/auth/signup/verify", { method: "POST", body: { email: form.email.trim(), otp: code } });
+      saveSession(result); // the backend set the session cookie
+      router.replace("/admin/users/new"); // next: invite the team
+    } catch (e) {
+      setError((e as ApiError).message);
+      setLoading(false);
+    }
+  }
+
+  async function resend() {
+    setError(null);
+    try {
+      const result = await api<Started>("/auth/signup/resend", { method: "POST", body: { email: form.email.trim() } });
+      setInfo(result.message);
+      setCode("");
+      setResendIn(RESEND_SECONDS);
+    } catch (e) {
+      setError((e as ApiError).message);
+    }
+  }
+
+  const step = started ? 2 : 1;
 
   return (
     <div className="flex min-h-screen">
       {/* ---------- Left: the navy panel with the steps ---------- */}
       <aside className="hidden w-96 shrink-0 flex-col bg-navy p-8 text-white lg:flex">
         <Logo badge="ADMIN" />
-        <h2 className="mt-12 text-2xl font-bold">Set up a workspace for your team</h2>
+        <h2 className="mt-12 text-2xl font-bold">Set up Snip for your company</h2>
         <p className="mt-3 text-sm text-slate-300">
-          You&apos;ll be the first admin. After setup you invite your maintainers, users and viewers. Each of them gets
-          an email link to set their own password.
+          You&apos;ll be the first admin. Your work email&apos;s domain becomes your company&apos;s: only people with an
+          address there can be invited.
         </p>
         <ol className="mt-10 space-y-2">
           {STEPS.map((s, i) => {
@@ -85,95 +126,98 @@ export default function SignupPage() {
           })}
         </ol>
         <p className="mt-auto text-sm text-slate-400">
-          Already have a workspace?{" "}
+          Already on Snip?{" "}
           <Link href="/login" className="font-semibold text-indigo-300 underline">
             Sign in
           </Link>
         </p>
       </aside>
 
-      {/* ---------- Right: the form, or "check your email" ---------- */}
+      {/* ---------- Right: the form, then the code ---------- */}
       <main className="flex flex-1 justify-center px-6 py-12">
         <div className="w-full max-w-md">
-          {done ? (
-            <div>
-              <p className="text-sm font-semibold text-brand">Step 2 of 4</p>
-              <h1 className="mt-1 text-3xl font-bold">Check your email</h1>
-              <div className="mt-6">
-                <Alert tone="success">{done.message}</Alert>
+          {started ? (
+            <form onSubmit={verify} className="space-y-5">
+              <div>
+                <p className="text-sm font-semibold text-brand">Step 2 of 3</p>
+                <h1 className="mt-1 text-3xl font-bold">Confirm your email</h1>
               </div>
-              <p className="mt-4 text-sm text-muted">
-                Open the link in that email to set your password. You&apos;ll then get your login email at{" "}
-                <b className="text-ink">@{done.company.domain}</b>. The link works for 48 hours.
-              </p>
-              <p className="mt-4 rounded-lg bg-brand-soft p-3 text-xs text-indigo-900">
+              {info && <Alert tone="success">{info}</Alert>}
+              <Field
+                label="6-digit code"
+                name="otp"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+                required
+                hint={`It works once and expires in ${started.otp_expires_in_minutes} minutes.`}
+              />
+              {error && <Alert>{error}</Alert>}
+              <Button type="submit" className="w-full" loading={loading} disabled={code.length !== 6}>
+                Create {form.company_name.trim() || "company"}
+              </Button>
+              <div className="flex items-center justify-between text-sm">
+                <button type="button" className="font-semibold text-brand disabled:text-muted" onClick={resend} disabled={resendIn > 0}>
+                  {resendIn > 0 ? `Send a new code in ${resendIn}s` : "Send a new code"}
+                </button>
+                <button
+                  type="button"
+                  className="text-muted underline"
+                  onClick={() => {
+                    setStarted(null);
+                    setError(null);
+                    setCode("");
+                  }}
+                >
+                  Change details
+                </button>
+              </div>
+              <p className="rounded-lg bg-brand-soft p-3 text-xs text-indigo-900">
                 Testing locally? The email is in Mailpit:{" "}
                 <a href="http://localhost:8025" target="_blank" rel="noreferrer" className="font-semibold underline">
                   localhost:8025
                 </a>
               </p>
-            </div>
+            </form>
           ) : (
-            <form onSubmit={submit} className="space-y-5">
+            <form onSubmit={start} className="space-y-5">
               <div>
-                <p className="text-sm font-semibold text-brand">Step 1 of 4</p>
-                <h1 className="mt-1 text-3xl font-bold">Create your workspace</h1>
+                <p className="text-sm font-semibold text-brand">Step 1 of 3</p>
+                <h1 className="mt-1 text-3xl font-bold">Create your company</h1>
               </div>
 
+              <Field label="Company name" name="company_name" value={form.company_name} onChange={set("company_name")} required autoComplete="organization" />
               <Field label="Your full name" name="full_name" value={form.full_name} onChange={set("full_name")} required autoComplete="name" />
-              <Field
-                label="Username"
-                name="username"
-                value={form.username}
-                onChange={set("username")}
-                required
-                hint={form.username && !usernameOk ? "3–30 characters: lowercase letters, numbers, dots and underscores." : "Lowercase, like priya.r"}
-              />
-              <Field
-                label="Personal email"
-                name="personal_email"
-                type="email"
-                value={form.personal_email}
-                onChange={set("personal_email")}
-                required
-                autoComplete="email"
-                hint="Your activation link, sign-in codes and reset links are sent here."
-              />
-              <Field
-                label="Workspace name"
-                name="name"
-                value={form.name}
-                onChange={set("name")}
-                required
-                hint="Usually your company or team name."
-              />
               <div>
-                <Field
-                  label="Company email domain"
-                  name="domain"
-                  prefix="@"
-                  value={form.domain}
-                  onChange={set("domain")}
-                  required
-                  placeholder="acme.com"
-                />
-                {form.domain && (
-                  <p className={`mt-1.5 text-xs font-medium ${domainOk ? "text-emerald-700" : "text-red-600"}`}>
-                    {domainOk ? `✓ Everyone here gets a login email ending in @${form.domain}` : "Use a domain like acme.com or company.co.in"}
+                <Field label="Work email" name="email" type="email" value={form.email} onChange={set("email")} required autoComplete="email" placeholder="you@company.com" />
+                {domain && (
+                  <p className={`mt-1.5 text-xs font-medium ${publicDomain ? "text-red-600" : "text-emerald-700"}`}>
+                    {publicDomain
+                      ? `@${domain} is a free email provider. Use your company address.`
+                      : `✓ Your company's domain will be @${domain}. Only addresses there can be invited.`}
                   </p>
                 )}
-                <p className="mt-1.5 text-xs text-muted">
-                  We build each person&apos;s login email from their initials, e.g. <span className="font-mono">pr4821@{form.domain || "acme.com"}</span>.
-                  The sign-in page uses this domain to find your workspace.
-                </p>
               </div>
+              <Field label="Password" name="password" type="password" value={form.password} onChange={set("password")} required autoComplete="new-password" />
+              <Field label="Confirm password" name="confirm_password" type="password" value={form.confirm_password} onChange={set("confirm_password")} required autoComplete="new-password" />
+              {form.password && (
+                <ul className="grid grid-cols-2 gap-1 text-xs">
+                  {checks.map((c) => (
+                    <li key={c.label} className={c.ok ? "text-emerald-700" : "text-muted"}>
+                      {c.ok ? "✓" : "○"} {c.label}
+                    </li>
+                  ))}
+                </ul>
+              )}
 
               {error && <Alert>{error}</Alert>}
-              <Button type="submit" className="w-full" loading={loading} disabled={!domainOk || !usernameOk}>
-                Create workspace
+              <Button type="submit" className="w-full" loading={loading} disabled={!ready}>
+                Email me a code
               </Button>
               <p className="text-center text-sm text-muted lg:hidden">
-                Already have a workspace?{" "}
+                Already on Snip?{" "}
                 <Link href="/login" className="font-semibold text-brand">
                   Sign in
                 </Link>

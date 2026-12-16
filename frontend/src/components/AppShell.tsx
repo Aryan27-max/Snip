@@ -3,19 +3,21 @@
 // The layout of every logged-in page: a navy sidebar on the left, the page on the right.
 //   variant "admin"  → the admin console (design pages 3–6)
 //   variant "member" → the app everyone uses (design page 10)
-//   variant "cloud"  → Snip Cloud: apps that use "Login with Snip" (admins and maintainers)
+//   variant "cloud"  → Snip Cloud: apps that use "Login with Snip" (admins and coordinators)
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import type { ReactNode } from "react";
+import { api } from "@/lib/api";
 import { clearSession, type Session } from "@/lib/session";
+import { can } from "@/lib/permissions";
 import { useCountdown } from "@/lib/useSession";
 import { CloudLogo, Logo } from "./ui";
 
 const ADMIN_NAV = [
   { href: "/admin/users", label: "Users" },
   { href: "/admin/users/new", label: "Invite user" },
-  { href: "/admin/workspace", label: "Workspace" },
+  { href: "/admin/company", label: "Company" },
   { href: "/cloud", label: "Snip Cloud →" },
   { href: "/home", label: "Open the app →" },
 ];
@@ -26,10 +28,8 @@ const CLOUD_NAV = [
   { href: "/home", label: "Open the app →" },
 ];
 
-const MEMBER_NAV = [
-  { href: "/home", label: "Home" },
-  { href: "/account", label: "Account" },
-];
+const HOME = { href: "/home", label: "Home" };
+const ACCOUNT = { href: "/account", label: "Account" };
 
 export function AppShell({ session, variant, children }: { session: Session; variant: "admin" | "member" | "cloud"; children: ReactNode }) {
   const pathname = usePathname();
@@ -43,12 +43,18 @@ export function AppShell({ session, variant, children }: { session: Session; var
       : variant === "cloud"
         ? CLOUD_NAV
         : [
-            ...MEMBER_NAV,
-            ...(user.role === "admin" || user.role === "maintainer" ? [{ href: "/cloud", label: "Snip Cloud →" }] : []),
-            ...(user.role === "admin" ? [{ href: "/admin/users", label: "Admin console →" }] : []),
+            HOME,
+            ...(can(user.role, "see_workspaces") ? [{ href: "/workspaces", label: "Workspaces" }] : []),
+            ...(can(user.role, "see_links") ? [{ href: "/links", label: "Links" }] : []),
+            ...(user.role === "viewer" ? [{ href: "/shared", label: "Shared with me" }] : []), // only Viewers get single-link shares
+            ...(can(user.role, "create_link") ? [{ href: "/trash", label: "Trash" }] : []),
+            ACCOUNT,
+            ...(can(user.role, "use_snip_cloud") ? [{ href: "/cloud", label: "Snip Cloud →" }] : []),
+            ...(can(user.role, "manage_users") ? [{ href: "/admin/users", label: "Admin console →" }] : []),
           ];
 
-  function signOut() {
+  async function signOut() {
+    await api("/auth/logout", { method: "POST" }).catch(() => undefined); // ends the session on the backend
     clearSession();
     router.replace("/login");
   }
@@ -67,7 +73,11 @@ export function AppShell({ session, variant, children }: { session: Session; var
 
         <nav className="space-y-1">
           {nav.map((item) => {
-            const active = pathname === item.href || (item.href === "/cloud" && pathname.startsWith("/cloud/projects/"));
+            const active =
+              pathname === item.href ||
+              (item.href === "/cloud" && pathname.startsWith("/cloud/projects/")) ||
+              (item.href === "/workspaces" && pathname.startsWith("/workspaces/")) ||
+              (item.href === "/links" && pathname.startsWith("/links/"));
             return (
               <Link
                 key={item.href}
@@ -85,7 +95,7 @@ export function AppShell({ session, variant, children }: { session: Session; var
           <p className="text-xs capitalize text-slate-400">
             {user.role} · {user.company}
           </p>
-          <p className="mt-2 text-xs text-slate-400" title="Tokens last 2 minutes (TOKEN_MINUTES in the backend's .env)">
+          <p className="mt-2 text-xs text-slate-400" title="Sessions last 12 hours at most, and end after 30 idle minutes (SESSION_HOURS, SESSION_IDLE_MINUTES)">
             Session ends in <span className="font-mono text-slate-200">{timeLeft}</span>
           </p>
           <button onClick={signOut} className="mt-2 text-xs text-slate-300 underline hover:text-white">

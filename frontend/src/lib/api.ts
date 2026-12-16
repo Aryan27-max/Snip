@@ -2,8 +2,12 @@
 //   const data = await api("/auth/login", { method: "POST", body: { email, password } });
 // It goes to /api/... which next.config.ts forwards to FastAPI.
 // Every backend error has the same shape, { status_code, error, message }, so it becomes an ApiError.
+//
+// Signed in? The browser sends the httpOnly session cookie by itself. For anything that changes data
+// (POST, DELETE) we also send X-CSRF-Token, copied from the snip_csrf cookie: another website can't
+// read that cookie, so it can't make this header, so it can't act as you (backend: services/sessions.py).
 
-import { clearSession, getSession } from "./session";
+import { clearSession, csrfToken } from "./session";
 
 export class ApiError extends Error {
   constructor(
@@ -16,27 +20,25 @@ export class ApiError extends Error {
 }
 
 type Options = {
-  method?: "GET" | "POST" | "DELETE";
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
   body?: unknown;
-  auth?: boolean; // send the saved token as "Authorization: Bearer ..."
+  auth?: boolean; // a signed-in call: if the backend says the session has ended, forget it here too
 };
 
 // Errors that mean "your session is no good any more".
-const SESSION_ERRORS = ["TOKEN_EXPIRED", "TOKEN_INVALID", "TOKEN_MISSING", "ACCOUNT_NOT_ACTIVE"];
+const SESSION_ERRORS = ["SESSION_MISSING", "SESSION_ENDED", "ACCOUNT_NOT_ACTIVE"];
 
 export async function api<T>(path: string, { method = "GET", body, auth = false }: Options = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  if (auth) {
-    const session = getSession();
-    if (session) headers["Authorization"] = `Bearer ${session.token}`;
-  }
+  if (method !== "GET") headers["X-CSRF-Token"] = csrfToken();
 
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
       method,
       headers,
+      credentials: "same-origin", // send the session cookie (the default, written out to be clear)
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
@@ -52,7 +54,7 @@ export async function api<T>(path: string, { method = "GET", body, auth = false 
     data?.message ?? (response.status >= 500 ? "The API isn't answering. Is uvicorn running?" : "Something went wrong."),
   );
 
-  // A logged-in request whose token stopped working: sign out.
+  // A signed-in request whose session has ended (timed out, signed out elsewhere, password changed): forget it.
   // useSession() on the page notices and sends the person back to sign in.
   if (auth && SESSION_ERRORS.includes(error.error)) clearSession();
   throw error;

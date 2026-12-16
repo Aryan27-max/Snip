@@ -2,8 +2,8 @@
 
 // Login with Snip, handshake 1, as the person sees it:
 //   1. check the link              GET  /oauth/authorize/check   (bad app or address → an error, no redirect)
-//   2. not signed in to Snip?      POST /auth/login  →  POST /oauth/session   (password, then the emailed code;
-//                                  sets the snip_session cookie, so the next app skips this step)
+//   2. not signed in to Snip?      the normal Snip sign-in: password, or an emailed code (admins: both).
+//                                  It sets the same session cookie as Snip itself, so the next app skips this step
 //   3. not on the app's list?      "You don't have access"
 //   4. first time for this app?    the consent screen: Allow or Deny
 //   5. Allow (or allowed before)   POST /oauth/authorize → back to the app with ?code=…&state=…
@@ -13,6 +13,7 @@
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
+import { clearSession, saveSession, type SignedIn } from "@/lib/session";
 import { AuthCard } from "./AuthCard";
 import { Alert, Button, Field, PageLoading } from "./ui";
 
@@ -74,7 +75,8 @@ export function OAuthAuthorize() {
   }, [check, decide]);
 
   async function useAnotherAccount() {
-    await api("/oauth/logout", { method: "POST" }).catch(() => null);
+    await api("/auth/logout", { method: "POST" }).catch(() => null); // signs out of Snip in this browser
+    clearSession();
     setError(null);
     setCheck(null);
     load();
@@ -175,9 +177,12 @@ export function OAuthAuthorize() {
   );
 }
 
-// ---------- Sign in to Snip: password → emailed code ----------
+// ---------- Sign in to Snip: a password, or an emailed code (admins: password, then a code) ----------
+
+type CodeSent = { message: string };
 
 function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
+  const [method, setMethod] = useState<"password" | "code">("password");
   const [step, setStep] = useState<"password" | "code">("password");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -198,12 +203,23 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
     }
   }
 
+  const done = (result: SignedIn) => {
+    saveSession(result); // Snip's own pages know you're signed in too
+    onSignedIn(); // the cookie is set: check the request again, now as this person
+  };
+
   const sendPassword = (event: React.FormEvent) => {
     event.preventDefault();
     run(async () => {
-      const result = await api<{ message: string }>("/auth/login", { method: "POST", body: { email: email.trim(), password } });
-      setInfo(result.message);
+      if (method === "code") {
+        setInfo((await api<CodeSent>("/auth/code", { method: "POST", body: { email: email.trim() } })).message);
+        setStep("code");
+        return;
+      }
+      const result = await api<SignedIn | CodeSent>("/auth/login", { method: "POST", body: { email: email.trim(), password } });
       setPassword("");
+      if ("user" in result) return done(result); // signed in with the password alone
+      setInfo(result.message); // an admin: now the code
       setStep("code");
     });
   };
@@ -211,27 +227,36 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const sendCode = (event: React.FormEvent) => {
     event.preventDefault();
     run(async () => {
-      await api("/oauth/session", { method: "POST", body: { email: email.trim(), otp: code } });
-      onSignedIn(); // the cookie is set: check the request again, now as this person
+      const path = method === "code" ? "/auth/code/verify" : "/auth/login/verify";
+      done(await api<SignedIn>(path, { method: "POST", body: { email: email.trim(), otp: code } }));
     });
   };
 
   const resend = () =>
     run(async () => {
-      const result = await api<{ message: string }>("/auth/login/resend", { method: "POST", body: { email: email.trim() } });
-      setInfo(result.message);
+      const path = method === "code" ? "/auth/code" : "/auth/login/resend";
+      setInfo((await api<CodeSent>(path, { method: "POST", body: { email: email.trim() } })).message);
     });
 
   return (
     <div className="mt-6">
       {step === "password" ? (
         <form onSubmit={sendPassword} className="space-y-4">
-          <Field label="Company email" name="email" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
-          <Field label="Password" name="password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          <Field label="Work email" name="email" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
+          {method === "password" && (
+            <Field label="Password" name="password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          )}
           {error && <Alert>{error}</Alert>}
           <Button type="submit" loading={loading} className="w-full">
-            Continue
+            {method === "code" ? "Email me a code" : "Continue"}
           </Button>
+          <button
+            type="button"
+            onClick={() => { setMethod(method === "code" ? "password" : "code"); setError(null); }}
+            className="w-full text-center text-sm text-muted underline hover:text-ink"
+          >
+            {method === "code" ? "Use your password instead" : "Email me a sign-in code instead"}
+          </button>
         </form>
       ) : (
         <form onSubmit={sendCode} className="space-y-4">

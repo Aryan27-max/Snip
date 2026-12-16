@@ -1,17 +1,19 @@
 "use client";
 
 // Design page 10: Home, after signing in.
-// "Your access" asks each RBAC route (GET /rbac/admin, /rbac/maintainer, /rbac/user, /rbac/viewer)
-// with your token and shows which ones let you in. That's the role check, live.
+// "Your access" asks each RBAC route (GET /rbac/admin, /rbac/coordinator, /rbac/member, /rbac/viewer)
+// with your session and shows which ones let you in. That's the role check, live.
 
 import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
+import { ROLES } from "@/lib/permissions";
 import { ROLE_INFO } from "@/lib/rules";
+import { describeSignIn } from "@/lib/session";
 import { useSession } from "@/lib/useSession";
 import { AppShell } from "@/components/AppShell";
 import { Card, PageLoading } from "@/components/ui";
 
-const AREAS = ["admin", "maintainer", "user", "viewer"] as const;
+const AREAS = ROLES; // one test area per role
 type Result = { ok: boolean; text: string };
 
 export default function HomePage() {
@@ -37,7 +39,12 @@ export default function HomePage() {
       {welcomeOpen && (
         <div className="mb-6 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
           <span>
-            ✓ You&apos;re signed in {session.via === "google" ? "with Google" : "with your password and an emailed code"}.
+            ✓ You&apos;re signed in {describeSignIn(session.via)}.
+            {session.via === "invite" && (
+              <span className="ml-2 rounded-full border border-emerald-300 bg-white px-2 py-0.5 text-xs font-semibold">
+                ✓ {user.email} verified
+              </span>
+            )}
           </span>
           <button onClick={() => setWelcomeOpen(false)} aria-label="Close" className="px-2 text-lg leading-none">
             ×
@@ -55,7 +62,7 @@ export default function HomePage() {
         {/* ---------- Your access: the live RBAC check ---------- */}
         <Card className="p-6">
           <h2 className="font-semibold">Your access</h2>
-          <p className="mt-1 text-sm text-muted">Each area asks the API with your token. Your role decides which ones open.</p>
+          <p className="mt-1 text-sm text-muted">Each area asks the API with your session. Your role decides which ones open.</p>
           <ul className="mt-4 divide-y divide-line">
             {AREAS.map((area) => {
               const result = access[area];
@@ -89,11 +96,11 @@ export default function HomePage() {
           <ul className="mt-4 space-y-3 text-sm">
             <li>✓ Opened your invite link</li>
             <li>✓ Set your own password</li>
-            <li>✓ Signed in {session.via === "google" ? "with Google" : "with an emailed code"}</li>
+            <li>✓ Signed in {describeSignIn(session.via)}</li>
           </ul>
           <div className="mt-5 rounded-lg bg-page p-3 text-xs">
-            <p className="text-muted">Your login email</p>
-            <p className="mt-0.5 font-mono font-semibold">{user.company_email}</p>
+            <p className="text-muted">Your work email</p>
+            <p className="mt-0.5 font-mono font-semibold">{user.email}</p>
           </div>
         </Card>
       </div>

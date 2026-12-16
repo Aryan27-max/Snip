@@ -14,6 +14,7 @@ import { api, ApiError } from "@/lib/api";
 import { redirectUriProblem, type Project, type ProjectTag } from "@/lib/cloud";
 import { formatDate } from "@/lib/rules";
 import { useSession } from "@/lib/useSession";
+import { rolesFor } from "@/lib/permissions";
 import { AppShell } from "./AppShell";
 import { CopyValue } from "./CopyValue";
 import { Alert, Button, Card, Field, PageLoading } from "./ui";
@@ -29,7 +30,7 @@ function whereOf(key: string): Where {
 }
 
 export function CloudProject() {
-  const session = useSession({ roles: ["admin", "maintainer"] });
+  const session = useSession({ roles: rolesFor("use_snip_cloud") });
   const { clientId } = useParams<{ clientId: string }>();
   const router = useRouter();
   const [project, setProject] = useState<Project | null>(null);
@@ -211,7 +212,7 @@ export function CloudProject() {
             run("m-add", `${base}/members`, "POST", { email: newEmail.trim(), role: newTag }, () => setNewEmail(""));
           }}
         >
-          <Field label="Snip email" name="new_email" type="email" className="flex-1" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder={`name@${session.user.company_email?.split("@")[1] ?? "company.com"}`} required />
+          <Field label="Work email" name="new_email" type="email" className="flex-1" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder={`name@${session.user.email.split("@")[1]}`} required />
           <div>
             <label htmlFor="new_tag" className="mb-1.5 block text-sm font-semibold">
               Tag

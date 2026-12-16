@@ -9,6 +9,7 @@ import { useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { redirectUriProblem, TAG_INFO, type Project, type ProjectTag } from "@/lib/cloud";
 import { useSession } from "@/lib/useSession";
+import { rolesFor } from "@/lib/permissions";
 import { AppShell } from "@/components/AppShell";
 import { CopyValue } from "@/components/CopyValue";
 import { Alert, Button, ButtonLink, Card, Field, PageLoading } from "@/components/ui";
@@ -16,7 +17,7 @@ import { Alert, Button, ButtonLink, Card, Field, PageLoading } from "@/component
 const TAGS: ProjectTag[] = ["admin", "viewer"];
 
 export default function NewProjectPage() {
-  const session = useSession({ roles: ["admin", "maintainer"] });
+  const session = useSession({ roles: rolesFor("use_snip_cloud") });
   const [name, setName] = useState("");
   const [redirectUri, setRedirectUri] = useState("");
   const [email, setEmail] = useState<string | null>(null); // null → not touched yet: use their own email
@@ -26,8 +27,8 @@ export default function NewProjectPage() {
   const [made, setMade] = useState<{ client_secret: string; project: Project } | null>(null);
 
   if (!session) return <PageLoading />;
-  const memberEmail = email ?? session.user.company_email ?? "";
-  const domain = session.user.company_email?.split("@")[1];
+  const memberEmail = email ?? session.user.email;
+  const domain = session.user.email.split("@")[1];
   const uriProblem = redirectUriProblem(redirectUri);
 
   async function submit(event: React.FormEvent) {

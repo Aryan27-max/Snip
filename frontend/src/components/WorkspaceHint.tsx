@@ -25,7 +25,7 @@ export function WorkspaceHint({ email }: { email: string }) {
   // Only show the answer for the domain that's typed right now.
   if (!result || result.domain !== domain) return null;
   if (!result.found) {
-    return <p className="mt-1.5 text-xs text-muted dark:text-zinc-400">No workspace uses @{domain}. Sign in with your company email.</p>;
+    return <p className="mt-1.5 text-xs text-muted dark:text-zinc-400">No company on Snip uses @{domain}. Sign in with your work email.</p>;
   }
   return (
     <p className="mt-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
