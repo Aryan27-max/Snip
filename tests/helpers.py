@@ -4,9 +4,9 @@ The seeded world (refilled before every test by conftest.py):
 
     Snip Test Co (sniptest.in)                         Other Co (otherco.in)
       1 Riya Kapoor   admin       XYZ: admin             4 Olga Ortiz  admin   Other: admin
-      2 Meera Shah    maintainer  XYZ: viewer
-      3 Dev Mehta     user        not on XYZ's list
-      5 Ina Lal       user        inactive (never activated her invite)
+      2 Meera Shah    coordinator XYZ: viewer
+      3 Dev Mehta     member      not on XYZ's list
+      5 Ina Lal       member      inactive (never activated her invite)
 
     Project XYZ    (client_id XYZ)    redirects: http://localhost:3002/login/snip
                                                  http://localhost:3002/cb?from=snip
@@ -18,22 +18,36 @@ import base64
 import hashlib
 import hmac
 import secrets
-import time
 
 import jwt
 from fastapi.testclient import TestClient
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import event, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 import config
 import database.db as db
+from database.tenant import use_context
 from main import app
 
 # Every request and every helper below opens its own connection (NullPool), so nothing is shared between
 # the app (which TestClient runs on its own event loop) and the helpers (which run on another).
 db.engine = create_async_engine(config.DATABASE_URL, poolclass=NullPool)
 db.SessionLocal.configure(bind=db.engine)
+
+
+# The app runs as snip_app, exactly as in real life, so row-level security applies to every test request.
+# (It logs in as this run's throwaway member of snip_app (tests/conftest.py); SET ROLE makes it snip_app itself.)
+@event.listens_for(db.engine.sync_engine, "connect")
+def _as_app_role(dbapi_connection, _record):
+    cursor = dbapi_connection.cursor()
+    cursor.execute("SET ROLE snip_app")
+    cursor.close()
+
+
+# The helpers below (seeding, checking) run as the owner: they see and change everything, past the policies.
+owner_engine = create_async_engine(config.MIGRATIONS_DATABASE_URL, poolclass=NullPool)
+OwnerSession = async_sessionmaker(owner_engine, expire_on_commit=False)
 
 ISSUER = config.OAUTH_ISSUER  # http://localhost:3000/api
 XYZ = "snip_aaaaaaaaaaaaaaaaaaaaaaaa"
@@ -44,11 +58,12 @@ OTHER_REDIRECT = "https://other.example.com/cb"
 XYZ_SECRET = secrets.token_urlsafe(32)  # made up for this run; only its hash goes in the database
 OTHER_SECRET = secrets.token_urlsafe(32)
 LOGIN_CODE = "123456"  # the emailed 6-digit code, put straight into login_otps
+PASSWORD = "Tangerine-Ladder-42"  # set_password() gives people this one
 
 
 # ---------- SQL ----------
 async def _run(statements: list[tuple[str, dict]]):
-    async with db.SessionLocal() as session:
+    async with OwnerSession() as session:
         result = None
         for query, params in statements:
             result = await session.execute(text(query), params)
@@ -60,6 +75,20 @@ async def _run(statements: list[tuple[str, dict]]):
 def sql(query: str, **params) -> list:
     """Runs one SQL statement on the test database and returns its rows."""
     return asyncio.run(_run([(query, params)]))
+
+
+def as_app(query: str, company=None, user=None, role=None, **params):
+    """Runs one SQL statement as snip_app (the app's role) inside the given context: no app code, just Postgres."""
+
+    async def run():
+        async with db.SessionLocal() as session:
+            await use_context(session, company, user, role)
+            result = await session.execute(text(query), params)
+            rows = result.all() if result.returns_rows else result.rowcount
+            await session.commit()
+            return rows
+
+    return asyncio.run(run())
 
 
 def one(query: str, **params):
@@ -75,22 +104,22 @@ def sha256(value: str) -> str:
 def reset_and_seed() -> None:
     """Empties every table except roles, then puts the world above back."""
     statements = [
-        ("TRUNCATE companies, users, login_otps, magic_links, oauth_clients, oauth_redirect_uris, project_members, "
-         "oauth_codes, oauth_consents RESTART IDENTITY CASCADE", {}),
+        ("TRUNCATE companies, users, sessions, login_otps, magic_links, oauth_clients, oauth_redirect_uris, project_members, "
+         "oauth_codes, oauth_consents, rate_limits, workspaces, workspace_members, links, link_events, clicks, link_shares, link_alerts RESTART IDENTITY CASCADE", {}),
         ("INSERT INTO companies(tenant_id, name, domain) VALUES "
          "(gen_random_uuid(), 'Snip Test Co', 'sniptest.in'), (gen_random_uuid(), 'Other Co', 'otherco.in')", {}),
-        ("INSERT INTO users(company_id, role_id, full_name, username, personal_email, company_email, is_active) VALUES "
-         "(1, 1, 'Riya Kapoor', 'riya_k', 'riya@gmail.com', 'riya@sniptest.in', true), "
-         "(1, 2, 'Meera Shah', 'meera_s', 'meera@gmail.com', 'meera@sniptest.in', true), "
-         "(1, 3, 'Dev Mehta', 'dev_m', 'dev@gmail.com', 'dev@sniptest.in', true), "
-         "(2, 1, 'Olga Ortiz', 'olga_o', 'olga@gmail.com', 'olga@otherco.in', true), "
-         "(1, 3, 'Ina Lal', 'ina_l', 'ina@gmail.com', 'ina@sniptest.in', false)", {}),
+        ("INSERT INTO users(company_id, role_id, full_name, email, is_active) VALUES "
+         "(1, 1, 'Riya Kapoor', 'riya@sniptest.in', true), "
+         "(1, 2, 'Meera Shah', 'meera@sniptest.in', true), "
+         "(1, 3, 'Dev Mehta', 'dev@sniptest.in', true), "
+         "(2, 1, 'Olga Ortiz', 'olga@otherco.in', true), "
+         "(1, 3, 'Ina Lal', 'ina@sniptest.in', false)", {}),
         ("INSERT INTO oauth_clients(company_id, created_by, name, client_id, client_secret_hash) VALUES "
          "(1, 1, 'XYZ', :xyz, :xyz_hash), (2, 4, 'Other', :other, :other_hash)",
          {"xyz": XYZ, "xyz_hash": sha256(XYZ_SECRET), "other": OTHER, "other_hash": sha256(OTHER_SECRET)}),
-        ("INSERT INTO oauth_redirect_uris(oauth_client_id, uri) VALUES (1, :a), (1, :b), (2, :c)",
+        ("INSERT INTO oauth_redirect_uris(oauth_client_id, company_id, uri) VALUES (1, 1, :a), (1, 1, :b), (2, 2, :c)",
          {"a": XYZ_REDIRECT, "b": XYZ_REDIRECT_2, "c": OTHER_REDIRECT}),
-        ("INSERT INTO project_members(oauth_client_id, user_id, role) VALUES (1, 1, 'admin'), (1, 2, 'viewer'), (2, 4, 'admin')", {}),
+        ("INSERT INTO project_members(oauth_client_id, user_id, company_id, role) VALUES (1, 1, 1, 'admin'), (1, 2, 1, 'viewer'), (2, 4, 2, 'admin')", {}),
     ]
     asyncio.run(_run(statements))
 
@@ -101,30 +130,51 @@ def api() -> TestClient:
     return TestClient(app)
 
 
-def bearer(user_id: int) -> dict:
-    """The Authorization header Snip's normal sign-in would give this user (a 5-minute JWT)."""
-    role, tenant = sql("SELECT r.name, c.tenant_id FROM users u JOIN roles r ON r.id = u.role_id "
-                       "JOIN companies c ON c.id = u.company_id WHERE u.id = :id", id=user_id)[0]
-    token = jwt.encode({"sub": str(user_id), "role": role, "tenant_id": str(tenant), "exp": int(time.time()) + 300}, config.JWT_SECRET, "HS256")
-    return {"Authorization": f"Bearer {token}"}
+def new_session(user_id: int, signed_in_with: str = "password", **columns) -> str:
+    """Saves a session row for this person, as a sign-in would, and returns the cookie's secret.
+    Extra columns (expires_at=..., last_seen_at=...) are SQL expressions, e.g. "now() - interval '1 hour'"."""
+    secret = secrets.token_urlsafe(32)
+    values = {"expires_at": "now() + interval '12 hours'", "last_seen_at": "now()", **columns}
+    sql(f"INSERT INTO sessions(user_id, company_id, token_hash, signed_in_with, expires_at, last_seen_at) "
+        f"VALUES (:id, (SELECT company_id FROM users WHERE id = :id), :h, :m, {values['expires_at']}, {values['last_seen_at']})",
+        id=user_id, h=sha256(secret), m=signed_in_with)
+    return secret
 
 
-def put_login_code(user_id: int, code: str = LOGIN_CODE) -> None:
-    """As if Snip had just emailed this user a sign-in code (saved as an HMAC, like services/otp.py does)."""
+def csrf_for(secret: str) -> str:
+    """The snip_csrf value Snip would have set next to this session (services/sessions.py)."""
+    return hmac.new(config.JWT_SECRET.encode(), f"csrf:{secret}".encode(), hashlib.sha256).hexdigest()
+
+
+def as_user(user_id: int) -> dict:
+    """Headers for one request as this person: their session cookie, and the CSRF header a Snip page adds."""
+    secret = new_session(user_id)
+    return {"Cookie": f"snip_session={secret}", "X-CSRF-Token": csrf_for(secret)}
+
+
+def set_password(user_id: int, password: str = PASSWORD) -> None:
+    from middleware.auth import hash_password
+
+    sql("UPDATE users SET password_hash = :h WHERE id = :id", h=asyncio.run(hash_password(password)), id=user_id)
+
+
+def put_login_code(user_id: int, code: str = LOGIN_CODE, purpose: str = "second_step") -> None:
+    """As if Snip had just emailed this user a code for this purpose (saved as an HMAC, like services/otp.py)."""
     code_hash = hmac.new(config.JWT_SECRET.encode(), code.encode(), hashlib.sha256).hexdigest()
     asyncio.run(_run([
-        ("DELETE FROM login_otps WHERE user_id = :id", {"id": user_id}),
-        ("INSERT INTO login_otps(user_id, code_hash, attempts, created_at, expires_at) "
-         "VALUES (:id, :h, 0, now(), now() + interval '5 minutes')", {"id": user_id, "h": code_hash}),
+        ("DELETE FROM login_otps WHERE user_id = :id AND purpose = :p", {"id": user_id, "p": purpose}),
+        ("INSERT INTO login_otps(user_id, company_id, purpose, code_hash, attempts, created_at, expires_at) "
+         "VALUES (:id, (SELECT company_id FROM users WHERE id = :id), :p, :h, 0, now(), now() + interval '10 minutes')",
+         {"id": user_id, "p": purpose, "h": code_hash}),
     ]))
 
 
 def signed_in(email: str) -> TestClient:
-    """A browser that has signed in on Snip's authorize page: it holds the snip_session cookie."""
+    """A browser signed in to Snip: it holds the snip_session cookie, and sends X-CSRF-Token like Snip's pages do."""
     browser = api()
-    put_login_code(one("SELECT id FROM users WHERE company_email = :e", e=email))
-    response = browser.post("/oauth/session", json={"email": email, "otp": LOGIN_CODE})
-    assert response.status_code == 200, response.text
+    secret = new_session(one("SELECT id FROM users WHERE email = :e", e=email))
+    browser.cookies.set("snip_session", secret)
+    browser.headers["X-CSRF-Token"] = csrf_for(secret)
     return browser
 
 

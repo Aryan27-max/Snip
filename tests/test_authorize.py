@@ -1,6 +1,7 @@
-"""Phase 3: Snip's authorize page. GET /oauth/authorize/check, POST /oauth/session, POST /oauth/authorize, POST /oauth/logout.
+"""Snip's authorize page. GET /oauth/authorize/check and POST /oauth/authorize, with Snip's own session.
 Mostly attacks: links that point the code somewhere else, forged or stolen session cookies, people not on the list."""
 
+import secrets
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -8,7 +9,8 @@ import jwt
 import pytest
 
 import config
-from helpers import LOGIN_CODE, OTHER_REDIRECT, XYZ_REDIRECT, XYZ_REDIRECT_2, api, authorize_request, bearer, one, put_login_code, sha256, signed_in, sql
+from helpers import (LOGIN_CODE, OTHER_REDIRECT, PASSWORD, XYZ_REDIRECT, XYZ_REDIRECT_2, api, authorize_request, new_session, one,
+                     set_password, sha256, signed_in, sql)
 
 
 def query_of(redirect: str) -> dict:
@@ -58,28 +60,19 @@ def test_a_good_link_names_the_project_and_its_company():
     assert body["scopes"] == ["openid", "email", "profile"] and body["user"] is None
 
 
-# ---------- Signing in on the page (the Snip session) ----------
-def test_wrong_code_gives_no_session():
-    put_login_code(1)
-    response = api().post("/oauth/session", json={"email": "riya@sniptest.in", "otp": "000000"})
-    assert response.status_code == 401 and "snip_session" not in response.headers.get("set-cookie", "")
+# ---------- Signing in on the page: the same session as Snip itself ----------
+def test_signing_in_on_snip_signs_you_in_on_the_authorize_page():
+    set_password(2)
+    meera = api()
+    response = meera.post("/auth/login", json={"email": "meera@sniptest.in", "password": PASSWORD})
+    assert response.status_code == 200 and "access_token" not in response.text  # no token handed to the page
+    params, _ = authorize_request()
+    check = meera.get("/oauth/authorize/check", params=params).json()
+    assert check["user"] == {"full_name": "Meera Shah", "email": "meera@sniptest.in"} and check["allowed"]
 
 
-def test_session_cookie_is_httponly_lax_and_the_code_is_used_up():
-    put_login_code(1)
-    response = api().post("/oauth/session", json={"email": "riya@sniptest.in", "otp": LOGIN_CODE})
-    cookie = response.headers["set-cookie"].lower()
-    assert "snip_session=" in cookie and "httponly" in cookie and "samesite=lax" in cookie
-    assert "access_token" not in response.text  # no Bearer token handed to the page
-    assert one("SELECT count(*) FROM login_otps WHERE user_id = 1") == 0
-    again = api().post("/oauth/session", json={"email": "riya@sniptest.in", "otp": LOGIN_CODE})
-    assert again.status_code == 400 and again.json()["error"] == "OTP_NOT_REQUESTED"  # the code is gone
-
-
-def test_inactive_people_cannot_sign_in():
-    put_login_code(5)
-    response = api().post("/oauth/session", json={"email": "ina@sniptest.in", "otp": LOGIN_CODE})
-    assert response.status_code in (401, 403) and "snip_session" not in response.headers.get("set-cookie", "")
+def test_the_old_session_route_is_gone():
+    assert api().post("/oauth/session", json={"email": "riya@sniptest.in", "otp": LOGIN_CODE}).status_code in (404, 405)
 
 
 def check_with_cookie(value: str) -> dict:
@@ -91,27 +84,22 @@ def check_with_cookie(value: str) -> dict:
 
 def test_forged_and_stolen_looking_cookies_are_ignored():
     now = int(time.time())
+    real = new_session(1)
     cases = {
-        "garbage": "not-a-jwt",
-        "signed with another secret": jwt.encode({"aud": "snip:session", "sub": "1", "exp": now + 60}, "someone-elses-secret-0123456789abcdef", "HS256"),
-        "expired": jwt.encode({"aud": "snip:session", "sub": "1", "exp": now - 5}, config.JWT_SECRET, "HS256"),
-        "no audience": jwt.encode({"sub": "1", "exp": now + 60}, config.JWT_SECRET, "HS256"),
-        "alg none": jwt.encode({"aud": "snip:session", "sub": "1", "exp": now + 60}, None, "none"),
+        "garbage": "not-a-session",
+        "an old-style signed JWT": jwt.encode({"aud": "snip:session", "sub": "1", "exp": now + 60}, config.JWT_SECRET, "HS256"),
+        "a random secret that was never issued": secrets.token_urlsafe(32),
+        "the stored hash instead of the secret": sha256(real),  # a leaked sessions table doesn't sign anyone in
     }
     for name, value in cases.items():
         assert check_with_cookie(value)["user"] is None, name
-
-
-def test_snips_bearer_token_is_not_a_session_and_the_session_is_not_a_bearer_token():
-    assert check_with_cookie(bearer(1)["Authorization"].removeprefix("Bearer "))["user"] is None
-    session = signed_in("riya@sniptest.in").cookies["snip_session"]
-    assert api().get("/auth/me", headers={"Authorization": f"Bearer {session}"}).status_code == 401
+    assert check_with_cookie(real)["user"]["email"] == "riya@sniptest.in"
 
 
 def test_a_bad_cookie_is_cleared():
     params, _ = authorize_request()
     browser = api()
-    browser.cookies.set("snip_session", "not-a-jwt")
+    browser.cookies.set("snip_session", "not-a-session")
     response = browser.get("/oauth/authorize/check", params=params)
     assert 'snip_session=""' in response.headers.get("set-cookie", "")
 
@@ -121,11 +109,12 @@ def test_deactivating_someone_ends_their_session():
     sql("UPDATE users SET is_active = false WHERE id = 1")
     params, _ = authorize_request()
     assert riya.get("/oauth/authorize/check", params=params).json()["user"] is None
+    assert one("SELECT count(*) FROM sessions WHERE user_id = 1") == 0  # and the row is gone
 
 
-def test_logout_ends_the_session():
+def test_signing_out_of_snip_signs_out_here():
     riya = signed_in("riya@sniptest.in")
-    assert riya.post("/oauth/logout").status_code == 200
+    assert riya.post("/auth/logout").status_code == 200
     params, _ = authorize_request()
     assert riya.get("/oauth/authorize/check", params=params).json()["user"] is None
 
@@ -134,7 +123,17 @@ def test_logout_ends_the_session():
 def test_allow_needs_a_session():
     params, _ = authorize_request()
     response = api().post("/oauth/authorize", json={**params, "approve": True})
-    assert response.status_code == 401 and response.json()["error"] == "SESSION_MISSING"
+    assert response.status_code == 401 and response.json()["error"] == "SESSION_ENDED"
+
+
+def test_allow_needs_the_csrf_header():
+    """A signed-in browser tricked into posting from another site has the cookie but not the header."""
+    riya = signed_in("riya@sniptest.in")
+    del riya.headers["X-CSRF-Token"]
+    params, _ = authorize_request()
+    response = riya.post("/oauth/authorize", json={**params, "approve": True})
+    assert response.status_code == 403 and response.json()["error"] == "CSRF_FAILED"
+    assert one("SELECT count(*) FROM oauth_codes") == 0
 
 
 def test_allow_sends_a_hashed_60_second_code_back_with_the_same_state():
@@ -193,8 +192,8 @@ def test_another_companys_member_gets_no_code_for_xyz():
 
 
 def test_old_codes_are_tidied_up():
-    sql("INSERT INTO oauth_codes(oauth_client_id, user_id, code_hash, redirect_uri, code_challenge, nonce, created_at, expires_at) "
-        "VALUES (1, 1, 'old', 'u', 'c', 'n', now() - interval '5 minutes', now() - interval '4 minutes')")
+    sql("INSERT INTO oauth_codes(oauth_client_id, user_id, company_id, code_hash, redirect_uri, code_challenge, nonce, created_at, expires_at) "
+        "VALUES (1, 1, 1, 'old', 'u', 'c', 'n', now() - interval '5 minutes', now() - interval '4 minutes')")
     riya = signed_in("riya@sniptest.in")
     params, _ = authorize_request()
     riya.post("/oauth/authorize", json={**params, "approve": True})
