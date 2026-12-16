@@ -41,10 +41,10 @@ async def get_project(db: AsyncSession, client_id: str, user: User) -> OAuthClie
 
 
 async def find_member_user(db: AsyncSession, email: str, user: User) -> User:
-    """A project member must be an ACTIVE Snip user in the same company, found by their Snip (company) email."""
+    """A project member must be an ACTIVE Snip user in the same company, found by their work email."""
     member = await db.scalar(
         select(User).where(
-            User.company_email == email.strip().lower(),
+            User.email == email.strip().lower(),
             User.company_id == user.company_id,
             User.is_active.is_(True),
         )
@@ -80,7 +80,7 @@ async def project_info(db: AsyncSession, project: OAuthClient) -> dict:
             {
                 "id": m.id,
                 "full_name": u.full_name,
-                "email": u.company_email,
+                "email": u.email,
                 "role": m.role,
                 "added_at": m.created_at.isoformat() if m.created_at else None,
             }

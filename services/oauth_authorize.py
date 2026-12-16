@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import config
 from database.models import Company, OAuthClient, OAuthCode, OAuthConsent, OAuthRedirectUri, ProjectMember, User
+from database.tenant import use_company_of
 from middleware.errors import AppError
 
 SUPPORTED_SCOPES = ("openid", "email", "profile")
@@ -55,6 +56,9 @@ def bad_request(message: str) -> AppError:
 async def check_request(db: AsyncSession, params: AuthorizeParams) -> tuple[OAuthClient, list[str]]:
     """Returns (project, scopes) or raises. See the module docstring for the order."""
     # 1. Which app? Unknown → stop here and never redirect.
+    #    Look inside the app's company only (row-level security); signing in later switches to the person.
+    if params.client_id:
+        await use_company_of(db, "client", params.client_id)
     project = await db.scalar(select(OAuthClient).where(OAuthClient.client_id == params.client_id)) if params.client_id else None
     if project is None:
         raise AppError(400, "OAUTH_CLIENT_INVALID", "This app isn't registered with Snip (unknown client_id).")

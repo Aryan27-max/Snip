@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import config
 from database.models import OAuthClient, OAuthCode, User
+from database.tenant import SYSTEM, use_company_of
 from services.cloud_projects import hash_secret
 from services.oauth_authorize import member_role
 from services.signing_keys import ALGORITHM, load_signing_key
@@ -51,6 +52,9 @@ def pkce_challenge(verifier: str) -> str:
 
 
 async def check_client(db: AsyncSession, client_id: str, client_secret: str) -> OAuthClient:
+    # The app is the caller here, not a person: act as "system" inside the app's company (row-level security).
+    if client_id:
+        await use_company_of(db, "client", client_id, role=SYSTEM)
     project = await db.scalar(select(OAuthClient).where(OAuthClient.client_id == client_id)) if client_id else None
     # compare_digest takes the same time whether the first or last character differs.
     if project is None or not hmac.compare_digest(project.client_secret_hash, hash_secret(client_secret)):
@@ -94,7 +98,7 @@ async def make_id_token(db: AsyncSession, project: OAuthClient, user: User, row:
         "role": await member_role(db, project, user),  # 'admin' or 'viewer'
     }
     if "email" in scopes:
-        claims["email"] = user.company_email
+        claims["email"] = user.email
         claims["email_verified"] = True  # the invite link proved the person owns the account's email
     if "profile" in scopes:
         claims["name"] = user.full_name

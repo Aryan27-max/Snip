@@ -37,17 +37,19 @@ log = get_logger("errors")
 class AppError(Exception):
     """Raise this from any route, e.g.  raise AppError(404, "USER_NOT_FOUND", "No account with this email.")"""
 
-    def __init__(self, status_code: int, error: str, message: str):
+    def __init__(self, status_code: int, error: str, message: str, headers: dict[str, str] | None = None):
         super().__init__(f"{status_code} {error}: {message}")
         self.status_code = status_code
         self.error = error
         self.message = message
+        self.headers = headers  # extra response headers, e.g. Retry-After on a 429
 
 
-def error_json(status_code: int, error: str, message: str) -> JSONResponse:
+def error_json(status_code: int, error: str, message: str, headers: dict[str, str] | None = None) -> JSONResponse:
     return JSONResponse(
         status_code=status_code,
         content={"status_code": status_code, "error": error, "message": message},
+        headers=headers,
     )
 
 
@@ -102,7 +104,7 @@ def register_error_handlers(app: FastAPI) -> None:
             log.error("%s %s on %s: %s", exc.status_code, exc.error, _where(request), exc.message)
         else:
             log.info("%s %s on %s: %s", exc.status_code, exc.error, _where(request), exc.message)
-        return error_json(exc.status_code, exc.error, exc.message)
+        return error_json(exc.status_code, exc.error, exc.message, exc.headers)
 
     # 2. The request body failed the Pydantic checks (missing field, weak password, bad email...).
     @app.exception_handler(RequestValidationError)

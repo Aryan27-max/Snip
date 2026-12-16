@@ -1,13 +1,12 @@
-"""Everything about passwords, tokens and roles."""
+"""Everything about passwords, who is signed in, and roles."""
 
 import asyncio
 import base64
 import hashlib
-from datetime import datetime, timedelta, timezone
+import secrets
 
 import bcrypt
-import jwt
-from fastapi import Depends, Header
+from fastapi import Cookie, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import config
@@ -15,6 +14,8 @@ from database.db import get_db
 from database.models import User
 from middleware.errors import AppError, unexpected
 from middleware.logs import get_logger
+from services.rate_limit import USER, enforce
+from services.sessions import COOKIE_NAME, csrf_ok, find_session
 
 log = get_logger("auth")
 
@@ -49,69 +50,49 @@ async def check_password(password: str, password_hash: str | None) -> bool:
         raise AppError(500, "PASSWORD_CHECK_FAILED", "We couldn't check the password. Reset it with 'Forgot password'.") from exc
 
 
-# ---------- Tokens (JWT) ----------
+# A bcrypt hash of a random password, made once. Checking a password for an email with no account
+# runs against it, so "no such account" takes as long as "wrong password" and timing gives nothing away.
+_DECOY_HASH: str | None = None
 
 
-def create_token(user: User) -> str:
-    expires = datetime.now(timezone.utc) + timedelta(minutes=config.TOKEN_MINUTES)
-    payload = {
-        "sub": str(user.id),  # who
-        "role": user.role.name,  # what they may do
-        "tenant_id": str(user.company.tenant_id),  # which company (tenant) they belong to
-        "exp": expires,  # when the token stops working
-    }
-    try:
-        return jwt.encode(payload, config.JWT_SECRET, algorithm="HS256")
-    except Exception as exc:  # e.g. JWT_SECRET missing from .env
-        log.exception("Making a JWT failed for user %s", user.id, exc_info=exc)
-        raise AppError(500, "TOKEN_NOT_CREATED", "We couldn't sign you in. Please try again.") from exc
+async def check_password_or_decoy(password: str, password_hash: str | None) -> bool:
+    global _DECOY_HASH
+    if password_hash:
+        return await check_password(password, password_hash)
+    if _DECOY_HASH is None:
+        _DECOY_HASH = await hash_password(secrets.token_urlsafe(16))
+    await check_password(password, _DECOY_HASH)
+    return False
 
 
 # ---------- The middleware ----------
-# A route that needs login adds:   user: User = Depends(get_current_user)
-# A route that needs a role adds:  user: User = Depends(require_roles("admin"))
+# A route that needs a signed-in person adds:   user: User = Depends(get_current_user)
+# A route that needs a role adds:               user: User = Depends(require(Action.X))  (middleware/permissions.py)
+#
+# It reads the httpOnly snip_session cookie (services/sessions.py), finds the live session, and for
+# anything that changes data (POST, PUT, PATCH, DELETE) checks the X-CSRF-Token header too.
+# The session row is left on request.state.session for routes that need it (sign out, /auth/me).
 
 
 async def get_current_user(
-    authorization: str | None = Header(default=None),
+    request: Request,
+    snip_session: str | None = Cookie(default=None, alias=COOKIE_NAME),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    # 1. The header: "Bearer <token>" ("bearer" in any case, extra spaces allowed).
-    scheme, _, token = (authorization or "").strip().partition(" ")
-    token = token.strip()
-    if scheme.lower() != "bearer" or not token:
-        raise AppError(401, "TOKEN_MISSING", "Send the header 'Authorization: Bearer <token>'.")
-
-    # 2. The token: our signature, not expired, and it must say who (sub) and which company (tenant_id).
+    if not snip_session:
+        raise AppError(401, "SESSION_MISSING", "You're not signed in. Sign in first.")
     try:
-        payload = jwt.decode(
-            token, config.JWT_SECRET, algorithms=["HS256"],
-            options={"require": ["sub", "exp"]},
-        )
-        user_id = int(payload["sub"])  # "abc" or a missing sub would crash later; catch it here
-    except jwt.ExpiredSignatureError:
-        raise AppError(401, "TOKEN_EXPIRED", f"Your {config.TOKEN_MINUTES}-minute session is over. Please log in again.")
-    except jwt.InvalidAudienceError:
-        # e.g. the Google sign-in cookie (aud "snip:google-login") sent as a Bearer token
-        log.warning("A token with an audience was used as a login token")
-        raise AppError(401, "TOKEN_INVALID", "This token is not valid.")
-    except (jwt.InvalidTokenError, KeyError, TypeError, ValueError) as exc:
-        log.info("Rejected a token: %s", exc.__class__.__name__)
-        raise AppError(401, "TOKEN_INVALID", "This token is not valid.")
-
-    # 3. The user must still exist, be active, and still be in the token's company.
-    try:
-        user = await db.get(User, user_id)
+        row = await find_session(db, snip_session)
     except Exception as exc:
-        raise await unexpected(db, "checking your token", exc) from exc
-    if user is None:
-        raise AppError(401, "USER_NOT_FOUND", "The user in this token no longer exists.")
-    if not user.is_active:
-        raise AppError(403, "ACCOUNT_NOT_ACTIVE", "This account is not active.")
-    # The token's tenant must still be the user's company (tokens from before v3 have no tenant_id).
-    if payload.get("tenant_id") != str(user.company.tenant_id):
-        raise AppError(401, "TOKEN_INVALID", "This token is not valid.")
-    return user
+        raise await unexpected(db, "checking your session", exc) from exc
+    if row is None:
+        raise AppError(401, "SESSION_ENDED", "Your session ended. Sign in again.")
+    if not csrf_ok(request, snip_session):
+        log.warning("CSRF check failed for user %s on %s %s", row.user_id, request.method, request.url.path)
+        raise AppError(403, "CSRF_FAILED", "This request didn't come from a Snip page. Reload the page and try again.")
+    request.state.session = row
+    await enforce(request, (USER, str(row.user_id)))  # 429 after 120 requests a minute (fails open)
+    return row.user
 
 
 def require_roles(*allowed: str):

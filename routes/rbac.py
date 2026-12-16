@@ -1,5 +1,5 @@
 """Routes for testing roles. Higher roles can also enter lower areas:
-admin > maintainer > user > viewer."""
+admin > coordinator > member > viewer."""
 
 from fastapi import APIRouter, Depends
 
@@ -22,28 +22,28 @@ async def admin_area(user: User = Depends(require_roles("admin"))):
         raise await unexpected(None, "opening the admin area", exc) from exc
 
 
-@router.get("/maintainer")
-async def maintainer_area(user: User = Depends(require_roles("admin", "maintainer"))):
+@router.get("/coordinator")
+async def coordinator_area(user: User = Depends(require_roles("admin", "coordinator"))):
     try:
-        return {"message": f"Hi {user.full_name}, welcome to the maintainer area."}
+        return {"message": f"Hi {user.full_name}, welcome to the coordinator area."}
     except AppError:
         raise  # our own error: it already has the right status and message
     except Exception as exc:  # anything unplanned: log it, undo unsaved changes, answer clearly
-        raise await unexpected(None, "opening the maintainer area", exc) from exc
+        raise await unexpected(None, "opening the coordinator area", exc) from exc
 
 
-@router.get("/user")
-async def user_area(user: User = Depends(require_roles("admin", "maintainer", "user"))):
+@router.get("/member")
+async def member_area(user: User = Depends(require_roles("admin", "coordinator", "member"))):
     try:
-        return {"message": f"Hi {user.full_name}, welcome to the user area."}
+        return {"message": f"Hi {user.full_name}, welcome to the member area."}
     except AppError:
         raise  # our own error: it already has the right status and message
     except Exception as exc:  # anything unplanned: log it, undo unsaved changes, answer clearly
-        raise await unexpected(None, "opening the user area", exc) from exc
+        raise await unexpected(None, "opening the member area", exc) from exc
 
 
 @router.get("/viewer")
-async def viewer_area(user: User = Depends(require_roles("admin", "maintainer", "user", "viewer"))):
+async def viewer_area(user: User = Depends(require_roles("admin", "coordinator", "member", "viewer"))):
     try:
         return {"message": f"Hi {user.full_name}, welcome to the viewer area."}
     except AppError:

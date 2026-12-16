@@ -1,34 +1,39 @@
 """Routes: Sign in with Google (OpenID Connect).
 
     GET  /auth/google/start      → {"authorization_url": ...}, and sets the snip_google_login cookie
-    POST /auth/google/callback   {"code", "state"} → the same answer as POST /auth/login/verify (Snip's JWT)
+    POST /auth/google/callback   {"code", "state"} → signed in (the session cookie), like POST /auth/login;
+                                 admins get an emailed code first, then POST /auth/login/verify {…, step: "google"}
 
 How the browser uses them (frontend: LoginFlow.tsx and app/login/google/page.tsx):
     1. "Continue with Google" calls /start, then goes to authorization_url
     2. the person picks a Google account; Google sends the browser to /login/google?code=...&state=...
     3. that page posts code + state to /callback (the browser adds the cookie by itself)
-    4. it saves the JWT like a normal sign-in
+    4. it's signed in (the session cookie), or, for an admin, asks for the emailed code
 
 Who can sign in with Google? Someone with an ACTIVE Snip account whose PERSONAL email is that Google
 account (Gmail or Google Workspace). People still join by invite: Google never creates accounts.
-Google replaces both the password and the emailed code, because Google has already checked who they are.
+Google replaces the password. Admins still need an emailed code after it (PRD: admins always use two steps).
 
 The protocol details are in services/google_oidc.py, google_id_token.py and google_login_cookie.py.
 """
 
 import secrets
 
-from fastapi import APIRouter, Cookie, Depends, Response
+from fastapi import APIRouter, Cookie, Depends, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import config
 from database.db import get_db
 from database.models import User
-from middleware.auth import create_token
+from database.tenant import person_by
 from middleware.errors import AppError, unexpected
 from middleware.logs import get_logger
+from middleware.permissions import ADMIN
+from routes.validators import mask_email
+from services.mailer import send_otp_email
+from services.otp import create_otp
+from services.sessions import session_info, start_session
 from services.google_id_token import verify_id_token
 from services.google_login_cookie import COOKIE_NAME, clear_login_cookie, read_login_cookie, set_login_cookie
 from services.google_oidc import authorization_url, ensure_configured, exchange_code, new_login
@@ -73,6 +78,7 @@ class CallbackIn(BaseModel):
 @router.post("/callback")
 async def finish_google_login(
     body: CallbackIn,
+    request: Request,
     response: Response,
     login_cookie: str | None = Cookie(default=None, alias=COOKIE_NAME),
     db: AsyncSession = Depends(get_db),
@@ -98,19 +104,29 @@ async def finish_google_login(
 
         # 5. Find their Snip account (and remember their Google id the first time).
         user = await find_google_user(db, claims)
-        await db.commit()
-        log.info("%s signed in with Google", user.username)
 
-        # 6. This sign-in is used up: delete the cookie. Then answer exactly like the OTP sign-in does.
-        #    Google's own tokens are simply dropped here; Snip doesn't keep them.
+        # 6. This sign-in is used up: delete the cookie. Google's own tokens are simply dropped here.
         clear_login_cookie(response)
+
+        if user.role.name == ADMIN:  # admins: Google was step one, an emailed code is step two
+            code = await create_otp(db, user, "google_step")
+            await send_otp_email(user, code, purpose="google_step")
+            await db.commit()
+            log.info("User %s passed Google; code sent", user.id)
+            return {
+                "message": f"Google says it's you. We emailed a 6-digit code to {mask_email(user.email)}.",
+                "otp_required": True,
+                "email": user.email,
+                "step": "google",
+                "otp_expires_in_minutes": config.OTP_MINUTES,
+            }
+
+        row = await start_session(db, response, request, user, "google")  # commits (also the google_sub link)
         return {
             "message": f"Hi, {user.full_name} from {user.company.name}",
-            "access_token": create_token(user),
-            "token_type": "bearer",
-            "expires_in_minutes": config.TOKEN_MINUTES,
+            "signed_in": True,
             "user": user_info(user),
-            "signed_in_with": "google",
+            "session": session_info(row),
         }
     except AppError:
         raise  # our own error: it already has the right status and message
@@ -119,10 +135,10 @@ async def finish_google_login(
 
 
 # ---------- Which Snip user is this Google account? ----------
-#   first time  → the verified Google email must be a user's PERSONAL email; then save Google's "sub"
+#   first time  → the verified Google email must be a user's work email; then save Google's "sub"
 #   after that  → match on users.google_sub: Google's permanent id, which survives an email change
-# Linking only happens with email_verified = true (checked in step 4). The personal email was also
-# proven by the invite link, so a Google account can only be linked to the inbox it really owns.
+# Linking only happens with email_verified = true (checked in step 4). The work email was also
+# proven by the invite link or sign-up code, so a Google account can only be linked to the inbox it really owns.
 
 
 async def find_google_user(db: AsyncSession, claims: dict) -> User:
@@ -131,18 +147,21 @@ async def find_google_user(db: AsyncSession, claims: dict) -> User:
     if not google_id or not email:  # verify_id_token already requires both; this is a second guard
         raise AppError(401, "GOOGLE_TOKEN_INVALID", "Google's ID token is missing who you are (sub or email).")
 
-    user = await db.scalar(select(User).where(User.google_sub == google_id))  # signed in with Google before?
+    # Each lookup also makes the request act as that person (row-level security: database/tenant.py).
+    user = await person_by(db, "google", google_id)  # signed in with Google before?
     if user is None:
-        user = await db.scalar(select(User).where(User.personal_email == email))  # first time: match the email
+        user = await person_by(db, "email", email)  # first time: match the email
         if user is None:
             raise AppError(
                 404, "GOOGLE_ACCOUNT_NOT_FOUND",
-                f"No Snip account uses {email}. Google sign-in works with the personal email your invite was sent to.",
+                f"No Snip account uses {email}. Sign in with Google using your work email's Google account.",
             )
         if user.google_sub is not None:
             # This Snip account is already linked to a DIFFERENT Google account. Never switch silently.
             raise AppError(409, "GOOGLE_ACCOUNT_MISMATCH", "This Snip account is linked to a different Google account.")
 
+    if user.disabled_at is not None:  # Google proved who they are, so we can say why (PRD FR-A5)
+        raise AppError(403, "ACCOUNT_DISABLED", "Your account has been disabled. Ask your company admin.")
     if not user.is_active:
         raise AppError(
             403, "ACCOUNT_NOT_ACTIVE", "This account isn't activated yet. Open the invite link in your email first."
@@ -150,5 +169,5 @@ async def find_google_user(db: AsyncSession, claims: dict) -> User:
 
     if user.google_sub is None:
         user.google_sub = google_id  # saved by the commit in the route
-        log.info("Linked %s to their Google account", user.username)
+        log.info("Linked user %s to their Google account", user.id)
     return user

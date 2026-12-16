@@ -76,7 +76,7 @@ async def token(request: Request, db: AsyncSession = Depends(get_db)):
             raise
         id_token = await make_id_token(db, project, user, row)
         await db.commit()
-        log.info("Project %s got an ID token for %s", project.client_id, user.username)
+        log.info("Project %s got an ID token for user %s", project.client_id, user.id)
         return JSONResponse(
             {"id_token": id_token, "expires_in": config.OAUTH_ID_TOKEN_MINUTES * 60, "scope": row.scope},
             headers=NO_STORE,

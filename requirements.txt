@@ -10,3 +10,5 @@ pyjwt[crypto]>=2.10
 bcrypt>=4.2
 aiosmtplib>=3.0
 httpx>=0.27
+redis>=6.0
+segno>=1.6  # QR codes (Phase 11), pure Python

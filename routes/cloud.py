@@ -1,6 +1,6 @@
 """Routes: Snip Cloud, where a company registers apps that offer "Login with Snip".
 
-Only admins and maintainers. Every project belongs to the caller's company (the tenant comes
+Only admins and coordinators (Action.USE_SNIP_CLOUD). Every project belongs to the caller's company (the tenant comes
 from their token), and anyone allowed in can manage all of their company's projects.
 
     GET    /cloud/projects                                → the company's projects
@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.db import get_db
 from database.models import OAuthClient, OAuthRedirectUri, ProjectMember, User
-from middleware.auth import require_roles
+from middleware.permissions import Action, require
 from middleware.errors import AppError, unexpected
 from middleware.logs import get_logger
 from routes.validators import check_project_name, check_redirect_uri
@@ -39,7 +39,7 @@ from services.cloud_projects import (
 
 router = APIRouter(prefix="/cloud/projects", tags=["snip cloud"])
 log = get_logger("routes.cloud")
-cloud_access = require_roles("admin", "maintainer")
+cloud_access = require(Action.USE_SNIP_CLOUD)
 
 Tag = Literal["admin", "viewer"]
 
@@ -133,7 +133,7 @@ async def create_project(body: ProjectIn, user: User = Depends(cloud_access), db
         db.add(ProjectMember(oauth_client_id=project.id, user_id=member.id, role=body.member.role))
         await db.commit()
         await db.refresh(project)
-        log.info("User %s made project %s (%s)", user.username, project.client_id, project.name)
+        log.info("User %s made project %s (%s)", user.id, project.client_id, project.name)
 
         return {
             "message": f"Project '{project.name}' is ready. Copy the client secret now: it won't be shown again.",
@@ -164,7 +164,7 @@ async def delete_project(client_id: str, user: User = Depends(cloud_access), db:
         name = project.name
         await db.delete(project)  # the database also deletes its addresses, members and codes (CASCADE)
         await db.commit()
-        log.info("User %s deleted project %s (%s)", user.username, client_id, name)
+        log.info("User %s deleted project %s (%s)", user.id, client_id, name)
         return {"message": f"Project '{name}' was deleted. Its app can no longer sign anyone in with Snip."}
     except AppError:
         raise
@@ -178,7 +178,7 @@ async def new_secret(client_id: str, user: User = Depends(cloud_access), db: Asy
         project = await get_project(db, client_id, user)
         secret, project.client_secret_hash = new_client_secret()
         await db.commit()
-        log.info("User %s made a new secret for project %s", user.username, client_id)
+        log.info("User %s made a new secret for project %s", user.id, client_id)
         return {
             "message": "New client secret made. The old one stopped working. Copy this one now: it won't be shown again.",
             "client_secret": secret,
@@ -205,7 +205,7 @@ async def add_redirect_uri(
             raise AppError(409, "REDIRECT_URI_EXISTS", "That address is already on this project.")
         db.add(OAuthRedirectUri(oauth_client_id=project.id, uri=body.uri))
         await db.commit()
-        log.info("User %s added a redirect address to project %s", user.username, client_id)
+        log.info("User %s added a redirect address to project %s", user.id, client_id)
         return {"message": "Address added.", "project": await project_info(db, project)}
     except AppError:
         raise
@@ -229,7 +229,7 @@ async def remove_redirect_uri(
             raise AppError(400, "LAST_REDIRECT_URI", "A project needs at least one address. Add the new one first.")
         await db.delete(row)
         await db.commit()
-        log.info("User %s removed a redirect address from project %s", user.username, client_id)
+        log.info("User %s removed a redirect address from project %s", user.id, client_id)
         return {"message": "Address removed.", "project": await project_info(db, project)}
     except AppError:
         raise
@@ -252,7 +252,7 @@ async def add_member(client_id: str, body: MemberIn, user: User = Depends(cloud_
             raise AppError(409, "ALREADY_MEMBER", f"{member.full_name} is already on this project.")
         db.add(ProjectMember(oauth_client_id=project.id, user_id=member.id, role=body.role))
         await db.commit()
-        log.info("User %s added user %s to project %s as %s", user.username, member.username, client_id, body.role)
+        log.info("User %s added user %s to project %s as %s", user.id, member.id, client_id, body.role)
         return {"message": f"{member.full_name} can now sign in as {body.role}.", "project": await project_info(db, project)}
     except AppError:
         raise
@@ -273,7 +273,7 @@ async def remove_member(
             raise AppError(404, "MEMBER_NOT_FOUND", "That person isn't on this project.")
         await db.delete(row)
         await db.commit()
-        log.info("User %s removed member %s from project %s", user.username, member_id, client_id)
+        log.info("User %s removed member %s from project %s", user.id, member_id, client_id)
         return {"message": "Removed. They can no longer sign in to this app.", "project": await project_info(db, project)}
     except AppError:
         raise

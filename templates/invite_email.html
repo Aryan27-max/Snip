@@ -4,16 +4,17 @@
     <table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f7;padding:32px 0;">
       <tr>
         <td align="center">
-          <table width="480" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:8px;padding:32px;">
+          <table width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border-radius:8px;padding:32px;">
             <tr>
               <td style="font-size:20px;font-weight:bold;color:#1a1a2e;padding-bottom:16px;">Snip</td>
             </tr>
             <tr>
               <td style="font-size:15px;color:#333333;line-height:1.6;">
                 Hi $name,<br>
-                $who to <b>$company</b> on Snip. Click the button to set your password and activate your account.
+                $who to <b>$company</b> on Snip as a <b>$role</b>. Click the button to set your password and activate your account.
               </td>
             </tr>
+            $note_block
             <tr>
               <td align="center" style="padding:28px 0;">
                 <a href="$link" style="display:inline-block;background:#3b3bd6;color:#ffffff;text-decoration:none;font-size:15px;font-weight:bold;border-radius:6px;padding:12px 28px;">Activate my account</a>
@@ -21,13 +22,14 @@
             </tr>
             <tr>
               <td style="font-size:13px;color:#666666;line-height:1.6;">
-                The link expires in <b>$hours hours</b> and works only once.<br>
+                The link expires in <b>$expires</b> and works only once.<br>
                 If the button doesn't work, copy this address into your browser:<br>
                 <span style="word-break:break-all;color:#3b3bd6;">$link</span><br><br>
                 Not expecting this? Ignore this email and nothing happens.
               </td>
             </tr>
           </table>
+          <p style="font-size:12px;color:#999999;margin:16px 0 0;">Snip · Chennai, India</p>
         </td>
       </tr>
     </table>

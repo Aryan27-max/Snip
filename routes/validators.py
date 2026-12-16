@@ -3,32 +3,11 @@
 import re
 from urllib.parse import urlsplit
 
-
-def check_password_strength(pw: str) -> str:
-    """Used when activating an account and when resetting a password."""
-    if not 8 <= len(pw) <= 64:
-        raise ValueError("must be 8 to 64 characters")
-    if not re.search(r"[A-Z]", pw):
-        raise ValueError("needs at least one uppercase letter")
-    if not re.search(r"[a-z]", pw):
-        raise ValueError("needs at least one lowercase letter")
-    if not re.search(r"[0-9]", pw):
-        raise ValueError("needs at least one number")
-    if not re.search(r"[^A-Za-z0-9]", pw):
-        raise ValueError("needs at least one special character")
-    return pw
-
-
-def check_username(username: str) -> str:
-    """3-30 characters: lowercase letters, numbers, dot, underscore. Stored in lowercase."""
-    username = username.strip().lower()
-    if not re.fullmatch(r"[a-z0-9._]{3,30}", username):
-        raise ValueError("must be 3-30 characters: letters, numbers, '.' or '_'")
-    return username
+from services.passwords import check_password_strength  # noqa: F401  (12+ characters, not common: see services/passwords.py)
 
 
 def check_full_name(full_name: str) -> str:
-    """The person's real name, used for the greeting and the company email initials."""
+    """The person's real name, used in greetings and emails."""
     full_name = " ".join(full_name.split())  # trim and collapse spaces
     if not 2 <= len(full_name) <= 100 or not re.search(r"[A-Za-z]", full_name):
         raise ValueError("must be 2-100 characters and contain letters")
@@ -54,6 +33,16 @@ def check_project_name(name: str) -> str:
     name = " ".join(name.split())
     if not 2 <= len(name) <= 100:
         raise ValueError("must be 2-100 characters")
+    return name
+
+
+def check_workspace_name(name: str) -> str:
+    """A workspace's name: "Diwali Campaign 2026". Spaces are tidied; 1-60 characters, no control characters."""
+    name = " ".join(name.split())
+    if not 1 <= len(name) <= 60:
+        raise ValueError("must be 1-60 characters")
+    if any(not ch.isprintable() for ch in name):
+        raise ValueError("can't contain control characters")
     return name
 
 
