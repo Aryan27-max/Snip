@@ -13,12 +13,17 @@ from database.db import get_db
 from database.redis import HEARTBEAT_KEY, close_redis, redis, redis_ok
 from middleware.errors import AppError, error_json, register_error_handlers, unexpected
 from middleware.logs import get_logger, setup_logging
-from routes import (audit, auth, cloud, companies, emails, google_auth, invites, link_qr, link_sharing, link_stats, links, notifications,
-                    oauth, oauth_token, oidc, password, rbac, redirects, reports, signup, system_health, users, workspaces)
-from services import clicks, messaging, outbox, rate_limit
-from services.kafka import close_kafka
-from services.kafka import producer as kafka_producer
-from services.rabbit import close_rabbit
+from routes.admin import audit, reports, system_health
+from routes.auth import auth, google_auth, oauth, oauth_token, oidc, password, signup
+from routes.links import link_qr, link_sharing, link_stats, links, redirects
+from routes.notify import emails, notifications
+from routes.org import cloud, companies, invites, rbac, users, workspaces
+from services import rate_limit
+from services.links import clicks
+from services.messaging import brokers, outbox
+from services.messaging.kafka import close_kafka
+from services.messaging.kafka import producer as kafka_producer
+from services.messaging.rabbit import close_rabbit
 
 setup_logging()
 log = get_logger("main")
@@ -29,7 +34,7 @@ log = get_logger("main")
 async def lifespan(_app: FastAPI):
     # On start: declare RabbitMQ's exchanges and queues and create Kafka's topics (Phase 15, FR-MQ1).
     # A broker that's down doesn't stop the API; /health shows it.
-    await messaging.prepare()
+    await brokers.prepare()
     # Clicks (Phase 16): connect the Kafka producer now, so the first visitor doesn't wait for it, and resend
     # buffered clicks every second (the buffer fills only while Kafka is down or slow).
     await kafka_producer()
@@ -118,11 +123,11 @@ async def health(db: AsyncSession = Depends(get_db)):
     worker = "running" if await redis().exists(HEARTBEAT_KEY) else "not running"
     # The message brokers (Phase 15): reported, not failed, like the worker. The redirect keeps working
     # without them (clicks are buffered, FR-MQ4); background work waits until they're back.
-    brokers = await messaging.status()
+    broker_status = await brokers.status()
     rls = f"OFF: {who.name} bypasses it (see database/app_role.py)" if who.bypasses else f"on (as {who.name})"
     if who.bypasses:
         log.warning("Connected to Postgres as %s, which bypasses row-level security", who.name)
-    return {"status": "ok", "database": "active", "redis": "active", "worker": worker, **brokers,
+    return {"status": "ok", "database": "active", "redis": "active", "worker": worker, **broker_status,
             "rate_limits": config.RATE_LIMIT_BACKEND, "row_level_security": rls,
             # The public redirect: how it runs; clicks on Kafka the worker hasn't saved yet (null if Kafka can't be
             # asked); clicks this API process is holding while Kafka is down (FR-MQ4); and clicks it couldn't save

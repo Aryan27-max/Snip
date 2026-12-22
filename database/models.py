@@ -96,7 +96,7 @@ class User(Base):
 
 class Session(Base):
     """One signed-in browser. The snip_session cookie holds a random secret; only its SHA-256 is here,
-    so a copy of this table can't be used to sign in. See services/sessions.py."""
+    so a copy of this table can't be used to sign in. See services/auth/sessions.py."""
 
     __tablename__ = "sessions"
 
@@ -393,7 +393,7 @@ class ProcessedEvent(Base):
 
     Brokers deliver at least once, so a message can arrive twice. Before doing the work, a consumer INSERTs
     (consumer, event_id) in the SAME transaction as the work: if the row was already there, it's a duplicate
-    and nothing is done. Work and row are committed together, or neither is (services/processed_events.py)."""
+    and nothing is done. Work and row are committed together, or neither is (services/messaging/processed_events.py)."""
 
     __tablename__ = "processed_events"
 
@@ -445,7 +445,7 @@ class IdempotencyKey(Base):
 class Outbox(Base):
     """An event waiting to be sent to RabbitMQ (Phase 20, migration 0020; PRD FR-MQ6). Written in the same
     transaction as the change it tells about; the relay in the worker publishes it and sets published_at
-    (services/outbox.py). So a crash between the commit and the publish loses nothing."""
+    (services/messaging/outbox.py). So a crash between the commit and the publish loses nothing."""
 
     __tablename__ = "outbox"
 
@@ -481,7 +481,7 @@ class Notification(Base):
 
 class NotificationPref(Base):
     """A person's choice for one kind of notice (Phase 20; PRD FR-N2): in-app and/or email. No row = the default
-    of that kind (services/notifications.py, KINDS). Sign-in codes and resets can't have a row: always on."""
+    of that kind (services/notify/notifications.py, KINDS). Sign-in codes and resets can't have a row: always on."""
 
     __tablename__ = "notification_prefs"
 
@@ -531,7 +531,7 @@ class ReportSchedule(Base):
 
 class Report(Base):
     """One report someone asked for (Phase 21, migration 0021; PRD FR-RP1–RP7), built by the report worker
-    (services/reports.py): queued → running (progress 0–100) → ready (the file, for 7 days) → expired; or failed
+    (services/admin/reports.py): queued → running (progress 0–100) → ready (the file, for 7 days) → expired; or failed
     after 4 tries; or cancelled. The file is on disk, never in the database."""
 
     __tablename__ = "reports"

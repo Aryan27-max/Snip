@@ -6,7 +6,7 @@ This file is the ONE place the rules live. Routes ask:
     if can(user, Action.EDIT_ANY_LINK): ...                 # inside a route
 
 The frontend has the same table in frontend/src/lib/permissions.ts (to hide what a role can't do);
-tests/test_roles.py fails if the two ever differ. The UI hiding a button is only a convenience: the API
+tests/org/test_roles.py fails if the two ever differ. The UI hiding a button is only a convenience: the API
 check here is what protects the data (and from Phase 6, Postgres row-level security checks it a third time).
 
 "Own" vs "any": a Member may edit only links they own. The matrix says what a ROLE may do at all; the
@@ -52,7 +52,7 @@ class Action(StrEnum):
     SEE_STATS = "see_stats"  # click stats and CSV export
     # Reports (Phase 21)
     MAKE_REPORTS = "make_reports"  # PDF / CSV reports built in the background, of what they can see
-    # System health (Phase 22): admins, and only those of the company that runs Snip (services/system_health.py)
+    # System health (Phase 22): admins, and only those of the company that runs Snip (services/admin/system_health.py)
     SEE_SYSTEM_HEALTH = "see_system_health"
 
 

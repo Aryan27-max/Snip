@@ -1,6 +1,6 @@
 "use client";
 
-// Forgot password, in two steps (backend: routes/password.py):
+// Forgot password, in two steps (backend: routes/auth/password.py):
 //   1. your work email            → POST /auth/forgot-password        (a 6-digit code is emailed)
 //   2. the code + a new password  → POST /auth/forgot-password/reset
 // Step 1 always gets the same answer, so this page can't reveal who has an account.

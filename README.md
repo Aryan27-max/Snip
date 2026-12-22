@@ -374,24 +374,32 @@ worker.py              background jobs (heartbeat, the outbox relay, the Kafka c
                        the System health sampler, clean-up of ended sessions, codes, old processed_events, sent
                        outbox rows, old reports and the Trash safety net) and six consumers (emails, Trash erase, delayed reminders,
                        notifications, the audit log, reports); declares both brokers on start
-routes/                API endpoints (auth, invites, companies, users, workspaces, links, password, google, oidc,
-                       cloud, oauth, the admin's email and audit logs, System health, notifications, reports), link stats and CSV, link sharing, QR codes and the redirect test, and,
-                       registered last, the public redirect /{code}
-services/              logic: sessions, codes, passwords, magic links, short-link rules, the redirect's lookup
-                       and cache, clicks (sent to Kafka, buffered, saved by the click writer), stats and CSV, limit alerts, QR codes, the destination
-                       check, mail, Google OIDC, signing keys, OAuth; Module 4: the event envelope
-                       (events.py), RabbitMQ topology, publishing and consumers (rabbit.py), Kafka topics
-                       (kafka.py), start-up and health for both (messaging.py), exactly-once work
-                       (processed_events.py), the email worker (email_worker.py), Idempotency-Key
-                       (idempotency.py), delayed jobs: Trash erase and reminders (delayed.py), the outbox
-                       and its relay (outbox.py), notifications and choices (notifications.py), the audit
-                       log (audit.py), reports and their PDF (reports.py, report_pdf.py), System health
-                       (system_health.py)
+routes/                API endpoints, one subfolder per area (validators.py, input rules several use, stays on top)
+  auth/                sign in, sign up, forgotten password, Google, Login with Snip (oauth, token, oidc documents)
+  org/                 companies, invites, users, workspaces, role checks (rbac), Snip Cloud
+  links/               short links, stats and CSV, sharing, QR codes and the redirect test, and, registered
+                       last, the public redirect /{code}
+  notify/              the admin's email log, notifications
+  admin/               the audit log, reports, System health
+services/              the logic, in the same subfolders (on top: rate_limit.py, idempotency.py for
+                       Idempotency-Key, cleanup.py for the worker's clean-up)
+  auth/                sessions, codes, passwords, magic links and the pages they open, Google OIDC, signing
+                       keys, OAuth
+  org/                 user helpers, Snip Cloud projects, free email providers
+  links/               short-link rules, the redirect's lookup and cache, clicks (sent to Kafka, buffered,
+                       saved by the click writer), stats and CSV, limit alerts, QR codes, the destination check
+  notify/              mail (mailer.py), the email worker (email_worker.py), notifications and choices
+  admin/               the audit log, reports and their PDF (reports.py, report_pdf.py), System health
+  messaging/           Module 4's plumbing: the event envelope (events.py), RabbitMQ topology, publishing and
+                       consumers (rabbit.py), Kafka topics (kafka.py), start-up and health for both
+                       (brokers.py), the outbox and its relay (outbox.py), exactly-once work
+                       (processed_events.py), delayed jobs: Trash erase and reminders (delayed.py)
 database/              Postgres engine, models, tenant context for RLS, app-role setup, Redis client
 middleware/            auth (hashing, session check, roles), errors, logging
 alembic/versions/      migrations 0001–0021
 templates/             email pages, link pages, and the short-link pages (404, 410, 429, preview)
-tests/                 pytest suite (throwaway database per run)
+tests/                 pytest suite (throwaway database per run), in the same subfolders, plus lab/ for the
+                       Module 4 lab's tools; conftest.py, helpers.py and the rate-limit and idempotency tests on top
 e2e/                   Playwright tests of the main flows, run against docker compose
 loadtest/              the Module 2 load test: load generator, Postgres monitor, runs, report.html
 docker/                container start-up: secrets, entrypoint, the snip_app password
@@ -410,7 +418,7 @@ cd xyz && npm test        # XYZ: ID token and signed-cookie checks
 
 The suites focus on attacks: wrong redirect URIs, PKCE mismatch, reused or expired codes, other companies' data,
 forged tokens and cookies. The app's side of the backend tests logs in as a throwaway member of `snip_app`, so
-every request runs under the same row-level security as in real life; `tests/test_row_level_security.py` also
+every request runs under the same row-level security as in real life; `tests/org/test_row_level_security.py` also
 runs plain SQL as `snip_app` to prove the database refuses cross-company reads and writes on its own.
 
 ### End-to-end (Playwright)

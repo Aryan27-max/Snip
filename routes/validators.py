@@ -3,7 +3,7 @@
 import re
 from urllib.parse import urlsplit
 
-from services.passwords import check_password_strength  # noqa: F401  (12+ characters, not common: see services/passwords.py)
+from services.auth.passwords import check_password_strength  # noqa: F401  (12+ characters, not common: see services/auth/passwords.py)
 
 
 def check_full_name(full_name: str) -> str:

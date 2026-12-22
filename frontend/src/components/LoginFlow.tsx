@@ -1,6 +1,6 @@
 "use client";
 
-// Sign in with your work email, one of three ways (backend: routes/auth.py):
+// Sign in with your work email, one of three ways (backend: routes/auth/auth.py):
 //   password            → POST /auth/login          members, coordinators, viewers: signed in at once
 //                                                    admins: a code is emailed, then POST /auth/login/verify
 //   an emailed code     → POST /auth/code, then POST /auth/code/verify     (not for admins)

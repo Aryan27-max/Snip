@@ -75,7 +75,7 @@ os.environ.update(
         "KAFKA_TOPIC_PREFIX": TEST_KAFKA_PREFIX,
         "TRASH_ERASE_SECONDS": "2",  # AC22: "short TTL in test config" (the real one is 30 days)
         "REPORTS_DIR": REPORTS_DIR,
-        "OPS_COMPANY_DOMAIN": "",  # Phase 22: nobody runs Snip unless a test says so (tests/test_system_health.py)
+        "OPS_COMPANY_DOMAIN": "",  # Phase 22: nobody runs Snip unless a test says so (tests/admin/test_system_health.py)
     }
 )
 
@@ -104,8 +104,8 @@ def _test_redis():
 
 def _brokers_or_exit() -> None:
     """RabbitMQ and Kafka must be up (Phase 15): the messaging tests use them, and /health reports them."""
-    from services.kafka import kafka_ok
-    from services.rabbit import close_rabbit, rabbit_ok
+    from services.messaging.kafka import kafka_ok
+    from services.messaging.rabbit import close_rabbit, rabbit_ok
 
     async def check():
         try:
@@ -160,7 +160,8 @@ def fresh_data():
 def clicks_go_to_the_buffer(monkeypatch):
     """Phase 16: in tests the redirect's clicks wait in the API's buffer until drain_clicks() (helpers.py says why)."""
     import helpers
-    from services import clicks, kafka
+    from services.links import clicks
+    from services.messaging import kafka
 
     clicks.BUFFER.clear()
     monkeypatch.setitem(clicks.COUNTS, "lost", 0)
@@ -174,7 +175,8 @@ def clicks_go_to_the_buffer(monkeypatch):
 def emails_go_to_the_outbox(monkeypatch):
     """Phase 17: in tests the API's emails wait in helpers.OUTBOX instead of RabbitMQ (helpers.py says why)."""
     import helpers
-    from services import mailer, rabbit
+    from services.messaging import rabbit
+    from services.notify import mailer
 
     helpers.OUTBOX.clear()
     monkeypatch.setattr(mailer, "_publish", helpers.outbox_publish)

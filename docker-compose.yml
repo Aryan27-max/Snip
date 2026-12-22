@@ -107,7 +107,7 @@ services:
     networks: [snip]
 
   # Module 4 (Phase 15): the click stream. One node that is both broker and controller (KRaft, no
-  # ZooKeeper). Topics are made by the app (services/kafka.py); auto-creation is off.
+  # ZooKeeper). Topics are made by the app (services/messaging/kafka.py); auto-creation is off.
   kafka:
     image: apache/kafka:4.4.0
     restart: unless-stopped

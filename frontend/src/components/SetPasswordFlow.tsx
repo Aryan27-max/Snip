@@ -27,7 +27,7 @@ type LinkInfo = {
 };
 type Done = { message: string; email?: string };
 
-// The page's title for each reason a link can't be used (error codes from services/magic_link.py).
+// The page's title for each reason a link can't be used (error codes from services/auth/magic_link.py).
 const WHY_TITLE: Record<string, string> = {
   INVITE_LINK_USED: "This invite was already used",
   INVITE_LINK_REVOKED: "This invite was cancelled",

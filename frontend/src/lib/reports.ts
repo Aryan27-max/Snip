@@ -1,5 +1,5 @@
-// Reports (Phase 21, PRD FR-RP1–RP7): the shapes the /reports API sends back (routes/reports.py and
-// services/reports.py on the backend), and small helpers for the Reports page and the "Export CSV" buttons.
+// Reports (Phase 21, PRD FR-RP1–RP7): the shapes the /reports API sends back (routes/admin/reports.py and
+// services/admin/reports.py on the backend), and small helpers for the Reports page and the "Export CSV" buttons.
 //   POST /reports (202, with an Idempotency-Key) · GET /reports · GET /reports/{id}/download
 //   POST /reports/{id}/cancel · DELETE /reports/schedules/{id}
 // A report is built in the background: the page asks again every 2 seconds while one is waiting or running.

@@ -15,7 +15,7 @@ from database.models import User
 from middleware.errors import AppError, unexpected
 from middleware.logs import get_logger
 from services.rate_limit import USER, enforce
-from services.sessions import COOKIE_NAME, csrf_ok, find_session
+from services.auth.sessions import COOKIE_NAME, csrf_ok, find_session
 
 log = get_logger("auth")
 
@@ -69,7 +69,7 @@ async def check_password_or_decoy(password: str, password_hash: str | None) -> b
 # A route that needs a signed-in person adds:   user: User = Depends(get_current_user)
 # A route that needs a role adds:               user: User = Depends(require(Action.X))  (middleware/permissions.py)
 #
-# It reads the httpOnly snip_session cookie (services/sessions.py), finds the live session, and for
+# It reads the httpOnly snip_session cookie (services/auth/sessions.py), finds the live session, and for
 # anything that changes data (POST, PUT, PATCH, DELETE) checks the X-CSRF-Token header too.
 # The session row is left on request.state.session for routes that need it (sign out, /auth/me).
 

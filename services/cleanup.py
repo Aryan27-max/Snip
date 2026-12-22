@@ -8,11 +8,11 @@
     rate_limits   rate-limit windows that ended (Postgres backend; Redis keys expire by themselves)
     processed_events   "already handled" marks older than PROCESSED_EVENTS_DAYS (30) (Phase 15)
     outbox        events the relay sent more than OUTBOX_KEEP_DAYS (7) ago (Phase 20). Unsent ones always stay
-    reports       (Phase 21, services/reports.py clean_up) a ready report's file once its REPORT_LINK_DAYS (7) are
+    reports       (Phase 21, services/admin/reports.py clean_up) a ready report's file once its REPORT_LINK_DAYS (7) are
                   over (it becomes "expired"), reports older than REPORTS_KEEP_DAYS (30) with their files, files
                   without a report, and reports still waiting after a day (failed: "it waited too long")
     links         the safety net for Trash: a link is normally erased by its delayed message after TRASH_DAYS
-                  (30) (services/delayed.py, FR-DJ1). The message goes through the outbox, so it is sent even
+                  (30) (services/messaging/delayed.py, FR-DJ1). The message goes through the outbox, so it is sent even
                   if RabbitMQ was down; if it still never arrived (say someone purged the queue), the link is
                   erased here TRASH_BACKSTOP_HOURS (24) later, with its clicks and history; the redirect's cache
                   forgets its code (410 becomes 404)
@@ -29,11 +29,11 @@ from database.db import SessionLocal
 from database.models import Link, LoginOtp, MagicLink, OAuthCode, RateLimit, Session
 from database.tenant import SYSTEM, company_ids, use_context
 from services.idempotency import forget_expired
-from services.outbox import forget_sent
-from services.processed_events import forget_old
-from services.reports import clean_up as clean_up_reports
+from services.messaging.outbox import forget_sent
+from services.messaging.processed_events import forget_old
+from services.admin.reports import clean_up as clean_up_reports
 from services.rate_limit import KEEP_SECONDS
-from services.redirects import forget
+from services.links.redirects import forget
 
 
 async def remove_expired() -> dict[str, int]:
@@ -61,7 +61,7 @@ async def remove_expired() -> dict[str, int]:
             counts["processed_events"] += await forget_old(db, now)
             counts["idempotency_keys"] += await forget_expired(db, now)
             counts["outbox"] += await forget_sent(db, now)
-            counts["reports"] += await clean_up_reports(db)  # its own clock: tests move it (services/reports.py now())
+            counts["reports"] += await clean_up_reports(db)  # its own clock: tests move it (services/admin/reports.py now())
             codes = list((await db.execute(erase)).scalars())
             await db.commit()  # one company at a time: short transactions
             counts["erased_links"] += len(codes)

@@ -5,7 +5,7 @@
 //
 // Signed in? The browser sends the httpOnly session cookie by itself. For anything that changes data
 // (POST, DELETE) we also send X-CSRF-Token, copied from the snip_csrf cookie: another website can't
-// read that cookie, so it can't make this header, so it can't act as you (backend: services/sessions.py).
+// read that cookie, so it can't make this header, so it can't act as you (backend: services/auth/sessions.py).
 
 import { clearSession, csrfToken } from "./session";
 

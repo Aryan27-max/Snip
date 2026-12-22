@@ -1,4 +1,4 @@
-// Workspaces: the shapes the /workspaces API sends back (routes/workspaces.py on the backend).
+// Workspaces: the shapes the /workspaces API sends back (routes/org/workspaces.py on the backend).
 
 import type { Role } from "./session";
 

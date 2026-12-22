@@ -19,7 +19,7 @@ process. That needs a decision (finding 4).</p>
 <li><p><b>Fixed: after RabbitMQ came back, the worker stopped working.</b> The worker stayed up and reconnected,
 but its consumers didn't come back, so audit rows, in-app notifications and emails waited in their queues with
 nobody to take them. The cause was one line: the queues were looked up in a way aio_pika's reconnect doesn't
-remember. Fixed in <code>services/rabbit.py</code>; <code>tests/test_rabbit_outage.py</code> cuts RabbitMQ under a
+remember. Fixed in <code>services/messaging/rabbit.py</code>; <code>tests/messaging/test_rabbit_outage.py</code> cuts RabbitMQ under a
 consumer and checks that work resumes. <a href="#rabbitmq">The drill, before and after</a>.</p></li>
 
 <li><p><b>Fixed: after Kafka came back, an API process could lose every click.</b> aiokafka numbers each batch it
@@ -27,7 +27,7 @@ sends, so that a retried batch is never stored twice. While Kafka was down it ga
 had already numbered them. After the restart, Kafka refused every later batch from that producer as out of order,
 and aiokafka never recovers from that by itself. One process lost 2,389 clicks after the restart and still held
 1,000 it could never send. Now the API replaces a producer that Kafka refuses for good
-(<code>services/kafka.py</code>), with two tests in <code>tests/test_click_stream.py</code>. This would also have
+(<code>services/messaging/kafka.py</code>), with two tests in <code>tests/links/test_click_stream.py</code>. This would also have
 happened in production after any Kafka restart, such as an upgrade. <a href="#kafka">The drill, before and
 after</a>.</p></li>
 
@@ -35,7 +35,7 @@ after</a>.</p></li>
 the send queue first, and resets their rows to "queued" after. In the mail drill the worker was quicker for one
 of them: it sent the email and wrote "sent" in between, and the reset overwrote that. The email was delivered
 once, but the Email log page would have shown it as queued, with 0 tries, for good. Now Retry resets only rows
-that are still "failed" (<code>services/email_worker.py</code>), with a test in <code>tests/test_emails.py</code>
+that are still "failed" (<code>services/notify/email_worker.py</code>), with a test in <code>tests/notify/test_emails.py</code>
 that reproduces the race. In the re-run the worker was quicker again for one email, and this time its row kept
 "sent", with 5 tries in all. <a href="#mail">The drill, before and after</a>.</p></li>
 
@@ -79,7 +79,7 @@ machine going to sleep. A drill now stops if the computer sleeps.</li>
 connection at once. The crash also showed that a failed drill could leave the lab's Mailpit stopped, because a
 step planned for second 0 still ran after the clean-up. Now a drill's steps are cancelled together when one fails,
 and the clean-up waits for any start or stop still under way (tests in
-<code>tests/test_lab_drills.py</code>).</li>
+<code>tests/lab/test_lab_drills.py</code>).</li>
 <li><b>Sign-in code during a blast.</b> The first run counted the digests sent while the code's own request was
 still running (62 ms) as if they had jumped ahead of the code. It now counts from when the code's email was
 queued.</li>

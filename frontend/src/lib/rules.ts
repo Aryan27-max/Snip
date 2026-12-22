@@ -1,10 +1,10 @@
 // Rules and words shared by several screens. The password and domain rules copy
-// services/passwords.py and routes/validators.py on the backend, so the page can show them live as you type.
+// services/auth/passwords.py and routes/validators.py on the backend, so the page can show them live as you type.
 // The backend still checks everything again: these are only for a friendlier form.
 
 import type { Role } from "./session";
 
-// Password rules (backend: services/passwords.py, following NIST SP 800-63B): long beats complicated.
+// Password rules (backend: services/auth/passwords.py, following NIST SP 800-63B): long beats complicated.
 // The page checks length, "not about you" and the match as you type. Whether it's a common or
 // leaked password only the backend checks, when you save.
 export const PASSWORD_MIN = 12;
@@ -37,8 +37,8 @@ export function passwordStrength(password: string): { label: string; score: numb
 
 export const DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 
-// Free email providers can't start a company (PRD FR-T2). A copy of services/public_domains.py:
-// tests/test_signup.py fails if the two lists differ.
+// Free email providers can't start a company (PRD FR-T2). A copy of services/org/public_domains.py:
+// tests/auth/test_signup.py fails if the two lists differ.
 export const PUBLIC_EMAIL_DOMAINS: readonly string[] = [
   "126.com",
   "163.com",
@@ -115,7 +115,7 @@ export function formatDate(iso: string | null): string {
 }
 
 // ---------- Invite links ----------
-// "Link expires after" on the invite form. The backend accepts exactly these (routes/invites.py).
+// "Link expires after" on the invite form. The backend accepts exactly these (routes/org/invites.py).
 export type ExpiryHours = 24 | 48 | 168;
 export const EXPIRY_CHOICES: { hours: ExpiryHours; label: string }[] = [
   { hours: 24, label: "24 hours" },

@@ -89,7 +89,7 @@ async def _queue(start: float, end: float) -> list:
     busy API answers late): clicks published ("end"), saved ("done": the worker commits a batch only once Postgres
     has it) and waiting ("behind", the PRD's clicks.write depth). After the load it goes on until the queue is
     empty, at most DRAIN_SECONDS, to see it drain. A reading Kafka couldn't answer is kept as None."""
-    from services import kafka  # the app's own helper (the System health page uses it too)
+    from services.messaging import kafka  # the app's own helper (the System health page uses it too)
 
     group, topic = kafka.click_writer_group(), kafka.CLICKS.full_name
     out: list = []

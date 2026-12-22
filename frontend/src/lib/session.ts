@@ -1,6 +1,6 @@
 // Who is signed in, as far as the pages need to know.
 //
-// The real proof of sign-in is the httpOnly snip_session cookie (backend: services/sessions.py).
+// The real proof of sign-in is the httpOnly snip_session cookie (backend: services/auth/sessions.py).
 // Page JavaScript can't read it, so a script slipped into a page can't steal it, and the browser
 // sends it with every /api call by itself.
 //

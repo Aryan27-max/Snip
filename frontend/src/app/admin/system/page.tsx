@@ -4,7 +4,7 @@
 // runs Snip (OPS_COMPANY_DOMAIN; any other admin is sent back to Users). GET /admin/system-health, every 5 s
 // while the tab is open. Counts only: what a message says is never read.
 //
-// Where the numbers come from (backend: services/system_health.py): RabbitMQ's management API for its queues,
+// Where the numbers come from (backend: services/admin/system_health.py): RabbitMQ's management API for its queues,
 // Kafka for the clicks (the PRD's clicks.write runs on Kafka here), and the worker, which samples everything
 // every 10 s and keeps the last hour for the chart. Warnings (FR-OPS2): a dead letter, or a queue that was
 // deeper at every minute mark for 5 minutes; when one starts the admins also get a notice (and an email).

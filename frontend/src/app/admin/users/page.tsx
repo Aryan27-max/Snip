@@ -2,7 +2,7 @@
 
 // Design page 3: the admin's Users page (PRD v1.1 section 05).
 //   GET  /users                          → everyone in the admin's company, each with a status
-// The buttons each status shows (the backend checks the same rules: routes/users.py):
+// The buttons each status shows (the backend checks the same rules: routes/org/users.py):
 //   active          → Send reset link · Disable        (and a role picker)
 //   invite_sent     → Resend · Revoke
 //   invite_expired  → Resend · Revoke

@@ -1,7 +1,7 @@
 // Who may do what: the permission matrix from the product requirements (PRD v1.1, section 02).
 //
 // A copy of middleware/permissions.py on the backend, used to HIDE what a role can't do. Hiding is only a
-// convenience: the API refuses with 403 anyway. tests/test_roles.py fails if this table and the backend's differ,
+// convenience: the API refuses with 403 anyway. tests/org/test_roles.py fails if this table and the backend's differ,
 // so change both together.
 //
 //   can(user.role, "use_snip_cloud")           → true / false

@@ -11,7 +11,7 @@ A RULE says how many requests one key may make per window (a sliding window, bel
 
 AUTH_* guard sign-in, code requests and forgot password: the email AND the IP are counted, so one person
 can't be guessed at from many places and one place can't try many people. USER is checked on every
-signed-in request. The REDIRECT_* rules are used by the public redirect (routes/redirects.py).
+signed-in request. The REDIRECT_* rules are used by the public redirect (routes/links/redirects.py).
 
 Several keys checked together (email + IP, or IP + code) are counted in ONE round trip: one statement in
 Postgres, one pipeline in Redis. So a click still costs one limiter call, as in the PRD's redirect flow.

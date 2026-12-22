@@ -1,4 +1,4 @@
-// Sign in with Google, the browser's side. The backend does the real work (routes/google_auth.py).
+// Sign in with Google, the browser's side. The backend does the real work (routes/auth/google_auth.py).
 //
 //   1. startGoogleSignIn()  → GET /api/auth/google/start
 //                             The answer sets an HttpOnly cookie (state, nonce, PKCE verifier) and gives

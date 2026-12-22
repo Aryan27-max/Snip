@@ -29,7 +29,8 @@ import config
 import database.db as db
 from database.tenant import use_context
 from main import app
-from services import clicks, kafka
+from services.links import clicks
+from services.messaging import kafka
 
 # Every request and every helper below opens its own connection (NullPool), so nothing is shared between
 # the app (which TestClient runs on its own event loop) and the helpers (which run on another).
@@ -131,7 +132,7 @@ def reset_and_seed() -> None:
 # in tests the redirect can't keep a producer: KAFKA["open"] is False and the click goes to the API's buffer
 # (exactly what happens when Kafka is down). drain_clicks() then does the rest for real, in one loop: sends the
 # buffer to Kafka, runs the click writer until it has caught up, and closes everything.
-# tests/test_click_stream.py opens the gate for tests that run the app with a real producer.
+# tests/links/test_click_stream.py opens the gate for tests that run the app with a real producer.
 KAFKA = {"open": False}
 _real_producer = kafka.producer
 
@@ -185,7 +186,7 @@ def skip_old_clicks() -> None:
 # Like the clicks: TestClient's new event loop per request can't keep a RabbitMQ connection, so in tests the API's
 # emails go to this list instead (the autouse fixture in conftest.py). Each entry: (event, priority).
 # (Not the outbox TABLE of Phase 20: emails never go through that; see outbox_events() below.)
-# tests/test_emails.py sends them to the real RabbitMQ (deliver_outbox) and runs the real email worker.
+# tests/notify/test_emails.py sends them to the real RabbitMQ (deliver_outbox) and runs the real email worker.
 OUTBOX: list = []
 
 
@@ -195,7 +196,8 @@ async def outbox_publish(event, priority: int) -> None:
 
 def deliver_outbox() -> int:
     """Publishes what the API queued to the test vhost's email.send, as the API would have. Returns how many."""
-    from services import mailer, rabbit
+    from services.messaging import rabbit
+    from services.notify import mailer
 
     async def run():
         try:
@@ -215,7 +217,7 @@ def deliver_outbox() -> int:
 # themselves (outbox.relay_once()) when they need RabbitMQ.
 def outbox_events(type_: str | None = None, *, unsent_only: bool = False) -> list:
     """The events the API saved in the outbox, oldest first (of one type if given), as Event objects."""
-    from services.events import Event
+    from services.messaging.events import Event
 
     rows = sql("SELECT event_id, type, company_id, created_at, payload FROM outbox "
                "WHERE (CAST(:type AS text) IS NULL OR type = :type) AND (NOT :unsent OR published_at IS NULL) ORDER BY id",
@@ -250,7 +252,7 @@ def new_session(user_id: int, signed_in_with: str = "password", **columns) -> st
 
 
 def csrf_for(secret: str) -> str:
-    """The snip_csrf value Snip would have set next to this session (services/sessions.py)."""
+    """The snip_csrf value Snip would have set next to this session (services/auth/sessions.py)."""
     return hmac.new(config.JWT_SECRET.encode(), f"csrf:{secret}".encode(), hashlib.sha256).hexdigest()
 
 
@@ -267,7 +269,7 @@ def set_password(user_id: int, password: str = PASSWORD) -> None:
 
 
 def put_login_code(user_id: int, code: str = LOGIN_CODE, purpose: str = "second_step") -> None:
-    """As if Snip had just emailed this user a code for this purpose (saved as an HMAC, like services/otp.py)."""
+    """As if Snip had just emailed this user a code for this purpose (saved as an HMAC, like services/auth/otp.py)."""
     code_hash = hmac.new(config.JWT_SECRET.encode(), code.encode(), hashlib.sha256).hexdigest()
     asyncio.run(_run([
         ("DELETE FROM login_otps WHERE user_id = :id AND purpose = :p", {"id": user_id, "p": purpose}),

@@ -1,5 +1,5 @@
-// Short links: the shapes the /links API sends back (routes/links.py) and the same input rules as
-// services/links.py, so the form can say what's wrong before sending. The backend checks everything again.
+// Short links: the shapes the /links API sends back (routes/links/links.py) and the same input rules as
+// services/links/links.py, so the form can say what's wrong before sending. The backend checks everything again.
 
 import type { WorkspaceRole } from "./workspaces";
 
@@ -35,7 +35,7 @@ export type LinkEvent = {
   by: string | null;
 };
 
-// One link shared with one Viewer until a date (PRD Option B, routes/link_sharing.py).
+// One link shared with one Viewer until a date (PRD Option B, routes/links/link_sharing.py).
 export type Share = {
   user: { id: number; full_name: string | null; email: string | null };
   shared_by: string | null;
@@ -54,7 +54,7 @@ export type LinkDetail = LinkRow & {
   clicks_30d: number;
 };
 
-// GET /links/{id}/stats (services/stats.py). Bots are left out of every count but `bots`.
+// GET /links/{id}/stats (services/links/stats.py). Bots are left out of every count but `bots`.
 export type Stats = {
   days: number;
   time_zone: string;
@@ -87,7 +87,7 @@ export type SharedWithMe = {
   clicks_30d: number;
 };
 
-// POST /links/{id}/test-redirect (routes/link_qr.py): each step with the milliseconds since the start.
+// POST /links/{id}/test-redirect (routes/links/link_qr.py): each step with the milliseconds since the start.
 // ok: true it worked · false a visitor would hit a problem here · null a note.
 export type RedirectTrace = {
   short_url: string;

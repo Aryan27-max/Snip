@@ -168,7 +168,7 @@ def _kafka_config() -> Path:
         "transaction.state.log.min.isr=1",
         "share.coordinator.state.topic.replication.factor=1",
         "share.coordinator.state.topic.min.isr=1",
-        "auto.create.topics.enable=false",  # the app makes its own topics (services/kafka.py)
+        "auto.create.topics.enable=false",  # the app makes its own topics (services/messaging/kafka.py)
         "group.initial.rebalance.delay.ms=0",
     ]) + "\n")
     if not (data / "meta.properties").exists():

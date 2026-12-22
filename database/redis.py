@@ -4,7 +4,7 @@ Redis is Snip's fast, in-memory layer in front of Postgres. Postgres stays the s
 Redis only holds things that are small, hot and fine to rebuild:
   - rate-limit counters        (Phase 5)
   - the code → destination cache for short links   (Phase 9)
-  (clicks used to wait in a Redis Stream here; since Phase 16 they go through Kafka: services/clicks.py)
+  (clicks used to wait in a Redis Stream here; since Phase 16 they go through Kafka: services/links/clicks.py)
   - the worker's heartbeat     (now: shows on /health whether `python -m worker` is running)
 
 Use it with:   r = redis()   then   await r.get("key")

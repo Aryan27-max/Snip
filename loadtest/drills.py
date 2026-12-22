@@ -53,8 +53,10 @@ ROOT = HERE.parent
 sys.path[:0] = [str(HERE), str(ROOT)]
 
 import lab  # noqa: E402  (loadtest/lab.py: the lab's Kafka, Mailpit and switches)
-from services import kafka, mailer, rabbit, system_health  # noqa: E402
-from services.sessions import csrf_value  # noqa: E402
+from services.admin import system_health  # noqa: E402
+from services.messaging import kafka, rabbit  # noqa: E402
+from services.notify import mailer  # noqa: E402
+from services.auth.sessions import csrf_value  # noqa: E402
 
 BASE = "http://127.0.0.1:8001"
 OUT = HERE / "results" / "module4"

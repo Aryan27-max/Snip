@@ -3,7 +3,7 @@
     processed_events   consumer, event_id, company_id, processed_at      PRIMARY KEY (consumer, event_id)
 
 RabbitMQ and Kafka deliver a message AT LEAST once: after a crash, a retry or a replay the same message
-(same event_id) can come again. Every consumer does its work like this (services/processed_events.py):
+(same event_id) can come again. Every consumer does its work like this (services/messaging/processed_events.py):
 
     BEGIN
     INSERT INTO processed_events (consumer, event_id) ... ON CONFLICT DO NOTHING

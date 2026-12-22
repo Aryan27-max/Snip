@@ -5,7 +5,7 @@
                     ├──< project_members       the allowlist: who may sign in, tagged admin or viewer
                     └──< oauth_codes           one-time codes (60 seconds, used once, hashed)
 
-Snip's signing key is NOT in the database: it's a PEM file (see services/signing_keys.py).
+Snip's signing key is NOT in the database: it's a PEM file (see services/auth/signing_keys.py).
 
 Run:   alembic upgrade head
 Undo:  alembic downgrade 0002   (drops these four tables and every project in them)

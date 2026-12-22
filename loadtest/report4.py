@@ -382,7 +382,7 @@ def rabbitmq_before(d: dict) -> str:
             f"nobody to take them: {esc(queues)}.</p>"
             "<p><b>Why.</b> The worker's consumers got their queue with <code>get_queue(name, ensure=False)</code>, which "
             "aio_pika's robust channel doesn't remember. After a reconnect it reopened the channel without the consumer. "
-            "They now use a passive <code>declare_queue</code> (services/rabbit.py), and tests/test_rabbit_outage.py cuts "
+            "They now use a passive <code>declare_queue</code> (services/messaging/rabbit.py), and tests/messaging/test_rabbit_outage.py cuts "
             "and restores RabbitMQ under a consumer to keep it that way. The run below is after the fix.</p>"
             + events_chart(d) + f"<p>Its checks:</p>{checks_list(d)}</div>")
 
@@ -398,8 +398,8 @@ def kafka_before(d: dict) -> str:
             "each batch (the idempotent producer: a retried send isn't stored twice). While the topic had no leader, "
             "aiokafka 0.15 gave up on the batches waiting for it, but had already numbered them, so Kafka refused every "
             "later batch with <code>OutOfOrderSequenceNumber</code>, and aiokafka never starts the numbering again. Now "
-            "the API replaces a producer Kafka refuses for good (<code>BROKEN</code> in services/kafka.py), and two tests "
-            "in tests/test_click_stream.py keep it that way.</li>"
+            "the API replaces a producer Kafka refuses for good (<code>BROKEN</code> in services/messaging/kafka.py), and two tests "
+            "in tests/links/test_click_stream.py keep it that way.</li>"
             "<li><b>The drill.</b> Its visits shared one keep-alive connection, like one visitor clicking 40 times a "
             "second. The kernel gives each connection to one API process, so nearly every click went to one buffer of "
             "1,000, which filled during the outage. Separate visitors come on separate connections: the run below "
@@ -421,8 +421,8 @@ def mail_before(d: dict) -> str:
             "<i>queued</i>, with 0 tries.</p><p><b>The app.</b> Retry moves the emails back into email.send first and "
             "resets their rows to <i>queued</i> after. The worker took the first one at once, sent it and wrote "
             "<i>sent</i> in between, and the reset overwrote that. Now Retry resets only rows that are still "
-            "<i>failed</i> (<code>retry_failed</code> in services/email_worker.py), and "
-            "<code>test_retry_never_overwrites_what_the_worker_already_wrote</code> in tests/test_emails.py keeps it "
+            "<i>failed</i> (<code>retry_failed</code> in services/notify/email_worker.py), and "
+            "<code>test_retry_never_overwrites_what_the_worker_already_wrote</code> in tests/notify/test_emails.py keeps it "
             "that way.</p></div>")
 
 

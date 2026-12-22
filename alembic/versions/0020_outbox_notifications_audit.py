@@ -2,7 +2,7 @@
 
     outbox               events waiting to be sent to RabbitMQ: written in the SAME transaction as the change they
                          describe (a link shared, a user invited ...), then published by the relay in the worker
-                         (services/outbox.py). A crash between the commit and the publish loses nothing (FR-MQ6)
+                         (services/messaging/outbox.py). A crash between the commit and the publish loses nothing (FR-MQ6)
     notifications        one in-app notice for one person (the Notifications page, FR-N1)
     notification_prefs   a person's choice for one kind of notice: in-app and/or email (FR-N2). No row = the
                          default for that kind. Sign-in codes and password resets are always on: no row may exist
@@ -40,7 +40,7 @@ SYSTEM_IN_COMPANY = f"{COMPANY} AND snip_role() = 'system'"
 MINE = f"{COMPANY} AND user_id = snip_user()"
 MINE_OR_SYSTEM = f"{COMPANY} AND (user_id = snip_user() OR snip_role() = 'system')"
 ULID = "'^[0-9A-HJKMNP-TV-Z]{26}$'"
-SECURITY_EVENTS = "('sign_in_code', 'password_reset')"  # always on: services/notifications.py, SECURITY
+SECURITY_EVENTS = "('sign_in_code', 'password_reset')"  # always on: services/notify/notifications.py, SECURITY
 
 POLICIES = {
     "outbox": [

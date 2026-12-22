@@ -36,5 +36,5 @@ def setup_logging() -> None:
 
 
 def get_logger(name: str) -> logging.Logger:
-    """A logger named after the module: 'routes.auth' → 'snip.routes.auth'."""
+    """A logger named after the module: 'routes.auth.auth' → 'snip.routes.auth.auth'."""
     return logging.getLogger(f"snip.{name}")

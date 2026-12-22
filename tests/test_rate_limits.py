@@ -30,14 +30,14 @@ def steady_clock(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_email(monkeypatch):
     """Code and reset emails go nowhere (the routes would answer 503 when SMTP is down)."""
-    import routes.auth
-    import routes.password
+    import routes.auth.auth
+    import routes.auth.password
 
     async def nothing(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(routes.auth, "send_otp_email", nothing)
-    monkeypatch.setattr(routes.password, "send_otp_email", nothing)
+    monkeypatch.setattr(routes.auth.auth, "send_otp_email", nothing)
+    monkeypatch.setattr(routes.auth.password, "send_otp_email", nothing)
 
 
 def sign_in(email: str, headers: dict | None = None):

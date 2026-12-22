@@ -8,9 +8,9 @@ time; one broken job never stops the others.
 Jobs:
   heartbeat     tells /health the worker is alive
   outbox relay  every OUTBOX_RELAY_SECONDS (0.5): sends the events requests saved in the outbox table to
-                RabbitMQ, then marks them sent (services/outbox.py, FR-MQ6). Without it, events wait in the table
+                RabbitMQ, then marks them sent (services/messaging/outbox.py, FR-MQ6). Without it, events wait in the table
   save clicks   the click writer: reads clicks from Kafka and saves them in Postgres, up to 200 per INSERT,
-                committing its place in Kafka only after Postgres has them (services/clicks.py, ClickWriter).
+                committing its place in Kafka only after Postgres has them (services/links/clicks.py, ClickWriter).
                 Without it clicks wait in Kafka (/health "click_queue" shows how many). In postgres mode the
                 redirect saves clicks itself and the topic stays empty.
   cleanup       deletes ended sessions, expired codes, old rate-limit windows, old "already handled"
@@ -18,29 +18,29 @@ Jobs:
                 after 30), and, as a safety net, links in Trash for 31+ days whose erase message never arrived
                 (services/cleanup.py)
   weekly reports  every REPORT_SCHEDULE_SECONDS (60): makes the reports of "Repeat every Monday 08:00" that are
-                due, as if each person had asked (services/reports.py run_schedules, FR-RP6)
+                due, as if each person had asked (services/admin/reports.py run_schedules, FR-RP6)
   system health   every HEALTH_SAMPLE_SECONDS (10): reads every queue from RabbitMQ's management API and the
                 click lag from Kafka, keeps the last hour in Redis for the System health page, and tells the
                 operator's admins when a dead letter appears or a queue keeps growing for 5 minutes
-                (services/system_health.py, FR-OPS1, OPS2). One worker samples at a time
+                (services/admin/system_health.py, FR-OPS1, OPS2). One worker samples at a time
 
 Consumers (they wait for messages instead of running every few seconds):
   emails        takes email.send from RabbitMQ (sign-in codes first), sends over SMTP, logs each attempt in
-                email_log, retries at +10 s, +1 min, +10 min, then email.send.dlq (services/email_worker.py).
+                email_log, retries at +10 s, +1 min, +10 min, then email.send.dlq (services/notify/email_worker.py).
                 Without it, emails wait in RabbitMQ.
   trash erase   takes trash.erase: a link's 30 days in Trash are over → erase it, unless it was restored
-                (services/delayed.py, FR-DJ1)
+                (services/messaging/delayed.py, FR-DJ1)
   delayed jobs  takes later.due: reminders hop down the wait ladder until due, then, if still true, go out
                 as share.expiring / invite.expiring (FR-DJ2, DJ3)
   notifications takes notify.inapp: who should hear about the event, and how (in-app and/or email, as each
-                person chose) (services/notifications.py, FR-N1, N2)
-  audit         takes audit.write (every event): one row in audit_log per event (services/audit.py)
+                person chose) (services/notify/notifications.py, FR-N1, N2)
+  audit         takes audit.write (every event): one row in audit_log per event (services/admin/audit.py)
   reports       takes reports.build, one at a time: builds the PDF or CSV as the person who asked, then
                 report.ready; retries at +30 s, +2 min, +10 min, then failed and reports.build.dlq
-                (services/reports.py, FR-RP2–RP4)
+                (services/admin/reports.py, FR-RP2–RP4)
 
 Every consumer does its work once per event, however often RabbitMQ delivers it (processed_events, AC19).
-On start it also declares RabbitMQ's queues and Kafka's topics (services/messaging.py), like the API.
+On start it also declares RabbitMQ's queues and Kafka's topics (services/messaging/brokers.py), like the API.
 """
 
 import asyncio
@@ -52,11 +52,13 @@ from dataclasses import dataclass
 import config
 from database.redis import HEARTBEAT_KEY, HEARTBEAT_SECONDS, close_redis, redis
 from middleware.logs import get_logger, setup_logging
-from services import audit, delayed, email_worker, notifications, outbox, reports, system_health
+from services.admin import audit, reports, system_health
+from services.messaging import delayed, outbox
+from services.notify import email_worker, notifications
 from services.cleanup import remove_expired
-from services.clicks import ClickWriter
-from services.messaging import prepare
-from services.rabbit import close_rabbit
+from services.links.clicks import ClickWriter
+from services.messaging.brokers import prepare
+from services.messaging.rabbit import close_rabbit
 
 log = get_logger("worker")
 

@@ -1,4 +1,4 @@
-// Snip Cloud: the shapes the /cloud/projects API sends back (routes/cloud.py on the backend).
+// Snip Cloud: the shapes the /cloud/projects API sends back (routes/org/cloud.py on the backend).
 
 export type ProjectTag = "admin" | "viewer";
 

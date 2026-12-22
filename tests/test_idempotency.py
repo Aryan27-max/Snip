@@ -144,7 +144,7 @@ def test_people_see_only_their_own_keys_and_the_cleanup_job_removes_expired_ones
 
 
 def test_the_request_hash_ignores_spacing_and_order():
-    from routes.links import LinkIn
+    from routes.links.links import LinkIn
     a = LinkIn.model_validate({"workspace_id": 1, "destination": "https://acme.in/sale", "tags": ["a"]})
     b = LinkIn.model_validate({"tags": ["a"], "destination": "https://acme.in/sale", "workspace_id": 1})
     assert idempotency.request_hash(a) == idempotency.request_hash(b)
