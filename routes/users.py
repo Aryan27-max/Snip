@@ -38,6 +38,7 @@ from middleware.logs import get_logger
 from middleware.permissions import ADMIN, Action, require
 from routes.invites import InviteHours, clean_note
 from routes.validators import mask_email
+from services import outbox
 from services.magic_link import (MAX_RESENDS_PER_DAY, create_link, get_link, hours_text, lifetime_hours, link_state,
                                  link_url, seconds_until_resend)
 from services.mailer import send_invite_email, send_reset_email
@@ -160,6 +161,8 @@ async def resend_invite(user_id: int, admin: User = Depends(admin_only), db: Asy
         note = invite.note if invite else None
         token = await create_link(db, person, "invite", hours=hours, sent_by=admin, note=note, resends=used + 1, resends_since=since)
         await send_invite_email(person, link_url("invite", token), admin.full_name, hours, note)  # 503 → nothing saved
+        await outbox.user_event(db, "user.invited", person, admin, role=person.role.name, expires_hours=hours, how="resend",
+                                resends_today=used + 1)
         await db.commit()
         log.info("Admin %s resent the invite of user %s (%s/%s today)", admin.id, person.id, used + 1, MAX_RESENDS_PER_DAY)
         left = MAX_RESENDS_PER_DAY - used - 1
@@ -180,6 +183,7 @@ async def revoke_invite(user_id: int, admin: User = Depends(admin_only), db: Asy
             await create_link(db, person, "invite", sent_by=admin)
             invite = await get_link(db, person, "invite")
         invite.revoked_at = _now()
+        await outbox.user_event(db, "user.invite_revoked", person, admin)
         await db.commit()
         log.info("Admin %s revoked the invite of user %s", admin.id, person.id)
         return {"message": f"{person.full_name}'s invite is revoked: the link stops working now."}
@@ -206,6 +210,7 @@ async def invite_again(user_id: int, body: InviteAgainIn, admin: User = Depends(
         need(status, ("invite_revoked",), "invite again")
         token = await create_link(db, person, "invite", hours=body.expires_hours, sent_by=admin, note=body.note)  # a fresh start
         await send_invite_email(person, link_url("invite", token), admin.full_name, body.expires_hours, body.note)
+        await outbox.user_event(db, "user.invited", person, admin, role=person.role.name, expires_hours=body.expires_hours, how="again")
         await db.commit()
         log.info("Admin %s invited user %s again", admin.id, person.id)
         return {"message": f"New invite sent to {mask_email(person.email)}. It works for {hours_text(body.expires_hours)}."}
@@ -243,6 +248,9 @@ async def disable_user(user_id: int, body: DisableIn, admin: User = Depends(admi
         await db.execute(delete(LoginOtp).where(LoginOtp.user_id == person.id))  # half-finished sign-ins die
         await db.execute(update(MagicLink).where(MagicLink.user_id == person.id, MagicLink.used_at.is_(None),
                                                  MagicLink.revoked_at.is_(None)).values(revoked_at=now))  # open reset links die
+        # Sessions end right here, not when a listener gets the event: a disabled person is out at once.
+        # The event tells the audit log and the company's coordinators (their links may need a new owner).
+        await outbox.user_event(db, "user.disabled", person, admin, role=person.role.name, reason=body.reason)
         await db.commit()
         log.info("Admin %s disabled user %s", admin.id, person.id)
         return {"message": f"{person.full_name} is disabled and signed out everywhere. Nothing of theirs was deleted."}
@@ -259,6 +267,7 @@ async def enable_user(user_id: int, admin: User = Depends(admin_only), db: Async
         need(status, ("disabled",), "enable")
         person.is_active = True
         person.disabled_at = person.disabled_by = person.disabled_reason = None
+        await outbox.user_event(db, "user.enabled", person, admin, role=person.role.name)
         await db.commit()
         log.info("Admin %s enabled user %s", admin.id, person.id)
         return {"message": f"{person.full_name} can sign in again, as a {person.role.name}."}
@@ -282,6 +291,7 @@ async def change_role(user_id: int, body: RoleIn, admin: User = Depends(admin_on
         not_yourself(admin, person, "change the role of")
         if person.role.name == ADMIN:
             raise AppError(400, "ADMIN_ROLE_FIXED", "An admin's role can't be changed here.")
+        old_role = person.role.name
         person.role = await db.scalar(select(Role).where(Role.name == body.role))
         # A workspace role is never above the company role (migration 0012): bring theirs down with it.
         # A workspace that loses its only coordinator this way can be taken over by another coordinator.
@@ -291,6 +301,7 @@ async def change_role(user_id: int, body: RoleIn, admin: User = Depends(admin_on
             .values(role=body.role)
             .execution_options(synchronize_session=False)  # Python can't evaluate snip_role_rank; nothing is loaded anyway
         )
+        await outbox.user_event(db, "user.role_changed", person, admin, role=[old_role, body.role])
         await db.commit()  # takes effect on their very next request: the role is read from the database each time
         log.info("Admin %s made user %s a %s", admin.id, person.id, body.role)
         return {"message": f"{person.full_name} is now a {body.role}."}
@@ -316,6 +327,7 @@ async def send_reset_link(user_id: int, admin: User = Depends(admin_only), db: A
 
         token = await create_link(db, person, "reset", sent_by=admin)  # replaces any older reset link
         await send_reset_email(person, link_url("reset", token), sent_by=admin.full_name)  # 503 → nothing saved
+        await outbox.user_event(db, "password.reset_requested", person, admin, how="admin_link")
         await db.commit()
         log.info("Admin %s sent a reset link to user %s", admin.id, person.id)
         return {"message": f"We emailed {person.full_name} a link to choose a new password ({mask_email(person.email)}). "

@@ -4,7 +4,9 @@ members, viewers; the per-link limit alert for coordinators).
     GET /links/{id}/stats        → ?days=30 &tz=Asia/Kolkata   clicks, unique visitors, top source, clicks per
                                    day, sources, devices, countries (services/stats.py)
     GET /links/{id}/clicks.csv   → the same period, one row per click: time, source, device, country
-    GET /links/export.csv        → the Links page as a file: same workspace / tab / search / tag / order
+    GET /links/export.csv        → the Links page as a file: same workspace / tab / search / tag / order (built in
+                                   the request, up to 10,000 links; the Links page itself now asks for it as a
+                                   report, built in the background: POST /reports kind "links", Phase 21)
     GET /links/alerts            → links of yours that went over their per-minute limit in the last day
                                    (coordinators of their workspace; others get an empty list)
 
@@ -56,6 +58,28 @@ async def recent_alerts(me: User = Depends(can_see_stats), db: AsyncSession = De
         raise await unexpected(db, "loading alerts", exc) from exc
 
 
+LINKS_HEADER = ["Short link", "Title", "Destination", "Workspace", "Owner", "Tags", "Created", "Status", "Clicks (30 days)"]
+
+
+async def links_rows(db: AsyncSession, me: User, workspace_id: int | None, view: View, q: str, tag: str | None,
+                     sort: Sort, limit: int) -> list[tuple]:
+    """The Links page's rows as a file has them, up to limit + 1 (one more than allowed means "too many").
+    Also the report worker's "links" export (services/reports.py), run as the person who asked."""
+    roles = await my_workspace_roles(db, me)
+    chosen, order = tab_and_order(me, view, sort)
+    links = (await db.scalars(
+        link_filters(me, roles, workspace_id, q, tag).where(chosen).order_by(*order).limit(limit + 1)
+        .options(selectinload(Link.owner), selectinload(Link.workspace))
+    )).all()
+    clicks = await clicks_since(db, [link.id for link in links])
+    return [
+        (short_url(link.code), link.title, link.destination, link.workspace.name if link.workspace else "",
+         link.owner.full_name, " ".join(link.tags), link.created_at.date().isoformat(),
+         "in Trash" if link.deleted_at else "live", clicks.get(link.id, 0))
+        for link in links
+    ]
+
+
 @router.get("/export.csv")
 async def export_links(
     workspace_id: int | None = None,
@@ -67,22 +91,10 @@ async def export_links(
     db: AsyncSession = Depends(get_db),
 ):
     try:
-        roles = await my_workspace_roles(db, me)
-        chosen, order = tab_and_order(me, view, sort)
-        links = (await db.scalars(
-            link_filters(me, roles, workspace_id, q, tag).where(chosen).order_by(*order).limit(EXPORT_MAX + 1)
-            .options(selectinload(Link.owner), selectinload(Link.workspace))
-        )).all()
-        if len(links) > EXPORT_MAX:
+        rows = await links_rows(db, me, workspace_id, view, q, tag, sort, EXPORT_MAX)
+        if len(rows) > EXPORT_MAX:
             raise AppError(422, "TOO_MANY_LINKS", f"More than {EXPORT_MAX:,} links. Pick one workspace or search first.")
-        clicks = await clicks_since(db, [link.id for link in links])
-        rows = [
-            (short_url(link.code), link.title, link.destination, link.workspace.name if link.workspace else "",
-             link.owner.full_name, " ".join(link.tags), link.created_at.date().isoformat(),
-             "in Trash" if link.deleted_at else "live", clicks.get(link.id, 0))
-            for link in links
-        ]
-        header = ["Short link", "Title", "Destination", "Workspace", "Owner", "Tags", "Created", "Status", "Clicks (30 days)"]
+        header = LINKS_HEADER
         log.info("User %s exported %d links", me.id, len(rows))
         return csv_file(f"snip-links-{view}.csv", header, rows)
     except AppError:

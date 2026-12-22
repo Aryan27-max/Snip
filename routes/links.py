@@ -26,7 +26,8 @@ restore) is committed, the redirect's cache forgets that code, so the very next 
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
@@ -44,10 +45,12 @@ from services.links import (
     check_destination,
     clean_tags,
     clean_title,
+    link_label,
     new_code,
     short_url,
 )
-from services import rate_limit
+from services import delayed, idempotency, outbox, rate_limit
+from services.events import Event
 from services.redirects import forget
 from services.stats import clicks_since
 
@@ -179,8 +182,25 @@ def ensure_changeable(link: Link, me: User, roles: dict[int, str]) -> None:
         raise AppError(403, "CANT_CHANGE_LINK", "Only this workspace's coordinators and the link's owner can change it.")
 
 
-async def record(db: AsyncSession, link: Link, me: User, action: str, detail: dict | None = None) -> None:
+# Every change to a link is one row in its history (link_events) and, in the same transaction, one event in the
+# outbox for whoever listens: in-app notifications and the audit log (Phase 20, services/outbox.py, FR-MQ6).
+LINK_EVENTS = {"created": "link.created", "edited": "link.updated", "owner_changed": "link.updated",
+               "trashed": "link.deleted", "restored": "link.restored", "shared": "link.shared", "unshared": "link.unshared"}
+
+
+def label(link: Link) -> str:
+    return link_label(link.code, link.title)
+
+
+async def record(db: AsyncSession, link: Link, me: User, action: str, detail: dict | None = None, **extra) -> Event:
+    """Adds the change to the link's history and its event to the outbox: both commit with the change itself.
+    extra: more for the event's payload, e.g. who the link was shared with."""
     db.add(LinkEvent(link_id=link.id, user_id=me.id, action=action, detail=detail or {}))
+    return await outbox.emit(db, LINK_EVENTS[action], me.company_id, {
+        "actor_id": me.id, "actor_name": me.full_name, "target": f"link:{link.id}", "link_id": link.id,
+        "code": link.code, "label": label(link), "owner_id": link.owner_id, "workspace_id": link.workspace_id,
+        "action": action, "detail": detail or {}, **extra,
+    })
 
 
 async def show(db: AsyncSession, link_id: int, me: User) -> dict:
@@ -367,8 +387,13 @@ async def alias_check(alias: str = Query(..., max_length=100), workspace_id: int
 
 
 @router.post("", status_code=201)
-async def create_link(body: LinkIn, me: User = Depends(can_create), db: AsyncSession = Depends(get_db)):
+async def create_link(body: LinkIn, request: Request, me: User = Depends(can_create), db: AsyncSession = Depends(get_db)):
+    """FR-ID2: with an Idempotency-Key header, sending the same request again returns the first link (and
+    header Idempotent-Replayed: true) instead of making a second one (services/idempotency.py)."""
     try:
+        claimed = await idempotency.claim(db, request, me, "POST /links", body)
+        if isinstance(claimed, JSONResponse):
+            return claimed  # this key already made a link: the same answer, nothing new
         workspace, role = await workspace_for_new_link(db, body.workspace_id, me)
         destination = check_destination(body.destination)
         title, tags = clean_title(body.title), clean_tags(body.tags)
@@ -392,10 +417,12 @@ async def create_link(body: LinkIn, me: User = Depends(can_create), db: AsyncSes
             await db.rollback()
             raise AppError(409, "ALIAS_TAKEN", f"'{code}' was just taken. Try another.") from None
         await record(db, link, me, "created", {"code": code, "destination": destination})
+        answer = await show(db, link.id, me)
+        await idempotency.remember(db, claimed, 201, answer)  # same transaction: the link and its key commit together
         await db.commit()
         await forget(code)  # someone may have tried this code before it existed: drop the cached "no such code"
         log.info("User %s created link %s (%s code) in workspace %s", me.id, link.id, "custom" if body.alias else "random", workspace.id)
-        return await show(db, link.id, me)
+        return answer
     except AppError:
         raise
     except Exception as exc:
@@ -468,9 +495,10 @@ async def change_owner(link_id: int, body: OwnerIn, me: User = Depends(can_creat
         if new_owner.disabled_at is not None or not new_owner.is_active:
             raise AppError(409, "USER_NOT_ACTIVE", f"{new_owner.full_name} isn't active, so they can't own links.")
         if new_owner.id != link.owner_id:
-            old = link.owner.full_name
+            old, old_id = link.owner.full_name, link.owner_id
             link.owner_id, link.updated_at, link.updated_by = new_owner.id, datetime.now(timezone.utc), me.id
-            await record(db, link, me, "owner_changed", {"owner": [old, new_owner.full_name]})
+            await record(db, link, me, "owner_changed", {"owner": [old, new_owner.full_name]},
+                         previous_owner_id=old_id, owner_name=new_owner.full_name)
             await db.commit()
             log.info("User %s gave link %s to user %s", me.id, link.id, new_owner.id)
         return await show(db, link.id, me)
@@ -490,6 +518,7 @@ async def trash_link(link_id: int, me: User = Depends(can_create), db: AsyncSess
         ensure_changeable(link, me, await my_workspace_roles(db, me))
         link.deleted_at, link.deleted_by = datetime.now(timezone.utc), me.id
         await record(db, link, me, "trashed")
+        await delayed.erase_later(db, link)  # FR-DJ1: erased in 30 days unless restored first; commits with the move
         await db.commit()
         await forget(link.code)  # stops redirecting at once: 410 from the next click (FR-L5)
         log.info("User %s moved link %s to Trash", me.id, link.id)
@@ -507,9 +536,9 @@ async def restore_link(link_id: int, me: User = Depends(can_create), db: AsyncSe
         if link.deleted_at is None:
             raise AppError(409, "LINK_NOT_IN_TRASH", "This link isn't in Trash.")
         ensure_changeable(link, me, await my_workspace_roles(db, me))
-        if datetime.now(timezone.utc) >= erase_at(link):  # due for erasing; the clean-up job just hasn't run yet
+        if datetime.now(timezone.utc) >= erase_at(link):  # due for erasing; its erase message just hasn't arrived yet
             raise AppError(410, "LINK_ERASED", f"This link was deleted more than {config.TRASH_DAYS} days ago and can't come back.")
-        link.deleted_at = link.deleted_by = None
+        link.deleted_at = link.deleted_by = None  # its erase message still arrives, sees this, and does nothing
         await record(db, link, me, "restored")
         await db.commit()
         await forget(link.code)  # redirects again from the next click

@@ -1,5 +1,6 @@
 """Starts the app.   Run:  uvicorn main:app --reload    Docs: http://127.0.0.1:8000/docs"""
 
+import asyncio
 import time
 from contextlib import asynccontextmanager
 
@@ -12,9 +13,12 @@ from database.db import get_db
 from database.redis import HEARTBEAT_KEY, close_redis, redis, redis_ok
 from middleware.errors import AppError, error_json, register_error_handlers, unexpected
 from middleware.logs import get_logger, setup_logging
-from routes import (auth, cloud, companies, google_auth, invites, link_qr, link_sharing, link_stats, links, oauth, oauth_token, oidc, password,
-                    rbac, redirects, signup, users, workspaces)
-from services import clicks, rate_limit
+from routes import (audit, auth, cloud, companies, emails, google_auth, invites, link_qr, link_sharing, link_stats, links, notifications,
+                    oauth, oauth_token, oidc, password, rbac, redirects, reports, signup, system_health, users, workspaces)
+from services import clicks, messaging, outbox, rate_limit
+from services.kafka import close_kafka
+from services.kafka import producer as kafka_producer
+from services.rabbit import close_rabbit
 
 setup_logging()
 log = get_logger("main")
@@ -23,8 +27,21 @@ log = get_logger("main")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # On start: declare RabbitMQ's exchanges and queues and create Kafka's topics (Phase 15, FR-MQ1).
+    # A broker that's down doesn't stop the API; /health shows it.
+    await messaging.prepare()
+    # Clicks (Phase 16): connect the Kafka producer now, so the first visitor doesn't wait for it, and resend
+    # buffered clicks every second (the buffer fills only while Kafka is down or slow).
+    await kafka_producer()
+    stop = asyncio.Event()
+    flusher = asyncio.create_task(clicks.keep_flushing(stop))
     yield  # the app runs here
-    await close_redis()  # on shutdown: close Redis connections cleanly
+    stop.set()
+    await flusher
+    await clicks.flush_buffer()  # one last try for anything buffered
+    await close_kafka()  # sends what the producer still holds
+    await close_redis()  # on shutdown: close Redis and RabbitMQ connections cleanly
+    await close_rabbit()
 
 
 app = FastAPI(title="Snip", lifespan=lifespan)
@@ -35,6 +52,11 @@ app.include_router(signup.router)
 app.include_router(companies.router)
 app.include_router(invites.router)
 app.include_router(users.router)
+app.include_router(emails.router)
+app.include_router(audit.router)
+app.include_router(notifications.router)
+app.include_router(reports.router)
+app.include_router(system_health.router)
 app.include_router(auth.router)
 app.include_router(google_auth.router)
 app.include_router(password.router)
@@ -54,7 +76,8 @@ log.info("Snip API loaded")
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
-    """One log line per request:  POST /auth/login → 401 (12 ms).  Query strings are left out (tokens live there)."""
+    """One log line per request:  POST /auth/login → 401 (12 ms).  Query strings are left out (tokens live there).
+    Also: no browser keeps an answer unless its route said so (below), and the rate-limit headers."""
     started = time.perf_counter()
     try:
         response = await call_next(request)
@@ -63,6 +86,11 @@ async def log_requests(request: Request, call_next):
         response = error_json(500, "INTERNAL_ERROR", "Something went wrong on our side.")
     took = (time.perf_counter() - started) * 1000
     log.info("%s %s → %s (%.0f ms)", request.method, request.url.path, response.status_code, took)
+
+    # Answers are about the person asking, so a browser may not keep them, unless the route chose otherwise (the
+    # redirect's 90 s, OIDC discovery's day). Without this, Chrome keeps any 410 forever: in the Phase 21 drill
+    # one person's "report expired" was replayed to the next person signed in on the same browser.
+    response.headers.setdefault("Cache-Control", "no-store")
 
     # A rate limit was checked (services/rate_limit.py): say how much is left (PRD FR-RL3).
     decision = getattr(request.state, "rate_limit", None)
@@ -88,14 +116,22 @@ async def health(db: AsyncSession = Depends(get_db)):
     # The worker (python -m worker) refreshes this key every few seconds. Not running isn't an error for the
     # API itself, so it's reported, not failed: clicks would wait in the queue until the worker comes back.
     worker = "running" if await redis().exists(HEARTBEAT_KEY) else "not running"
+    # The message brokers (Phase 15): reported, not failed, like the worker. The redirect keeps working
+    # without them (clicks are buffered, FR-MQ4); background work waits until they're back.
+    brokers = await messaging.status()
     rls = f"OFF: {who.name} bypasses it (see database/app_role.py)" if who.bypasses else f"on (as {who.name})"
     if who.bypasses:
         log.warning("Connected to Postgres as %s, which bypasses row-level security", who.name)
-    return {"status": "ok", "database": "active", "redis": "active", "worker": worker,
+    return {"status": "ok", "database": "active", "redis": "active", "worker": worker, **brokers,
             "rate_limits": config.RATE_LIMIT_BACKEND, "row_level_security": rls,
-            # The public redirect (Phase 9): how it runs, clicks waiting for the worker, and clicks this API
-            # process couldn't save since it started (PRD FR-R6: "record how often this happens under load").
-            "redirects": config.REDIRECT_MODE, "click_queue": await clicks.waiting(), "clicks_lost": clicks.COUNTS["lost"],
+            # The public redirect: how it runs; clicks on Kafka the worker hasn't saved yet (null if Kafka can't be
+            # asked); clicks this API process is holding while Kafka is down (FR-MQ4); and clicks it couldn't save
+            # at all since it started (PRD FR-R6: "record how often this happens under load").
+            "redirects": config.REDIRECT_MODE, "click_queue": await clicks.waiting(), "click_buffer": len(clicks.BUFFER),
+            "clicks_lost": clicks.COUNTS["lost"],
+            # Events saved with their change but not sent to RabbitMQ yet (Phase 20): the worker's relay sends
+            # them within a second; a number that keeps growing means RabbitMQ or the worker is down.
+            "outbox_waiting": await outbox.waiting(),
             # Limit checks the counter store couldn't answer in time, since this API process started: let
             # through unchecked (redirects, signed-in requests) or refused with 503 (sign-in). Should be 0;
             # under overload the load test saw most redirects skip their limit (loadtest/report.html).

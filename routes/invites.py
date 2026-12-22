@@ -28,6 +28,7 @@ from middleware.errors import AppError, unexpected
 from middleware.logs import get_logger
 from middleware.permissions import Action, require
 from routes.validators import check_full_name, check_password_strength, mask_email
+from services import outbox
 from services.magic_link import INVITE_HOURS_CHOICES, create_link, find_valid_link, hours_text, link_url
 from services.mailer import render_invite_email, send_invite_email, send_welcome_email
 from services.pages import invalid_link_page, set_password_page
@@ -80,7 +81,8 @@ async def invite_user(body: InviteIn, admin: User = Depends(admin_only), db: Asy
         user = await new_user(db, admin.company, body.role, body.full_name, body.email, invited_by=admin)
         token = await create_link(db, user, "invite", hours=body.expires_hours, sent_by=admin, note=body.note)
         await send_invite_email(user, link_url("invite", token), admin.full_name, body.expires_hours, body.note)
-        await db.commit()  # only after the email went out
+        await outbox.user_event(db, "user.invited", user, admin, role=user.role.name, expires_hours=body.expires_hours, how="invite")
+        await db.commit()  # only after the email went out; the event goes with it
         log.info("Admin %s invited user %s as %s (%s h)", admin.id, user.id, user.role.name, body.expires_hours)
         return {
             "message": f"Invite sent to {mask_email(user.email)}. The link works for {hours_text(body.expires_hours)}.",

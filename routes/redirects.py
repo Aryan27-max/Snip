@@ -10,8 +10,9 @@ The steps, in the PRD's order (services/redirects.py explains the lookup and its
                      One limiter call for both. If the limiter fails, the click goes ahead (FR-RL4). The first
                      time in a minute a link goes over its limit, its coordinators get an alert (Phase 10).
     2. find          the link by its code
-    3. record        the click: INSERT before the 302 (postgres mode) or onto the queue (redis mode). A click
-                     that can't be saved is logged and counted; the visitor still gets the 302 (FR-R6).
+    3. record        the click: INSERT before the 302 (postgres mode), or sent to Kafka and confirmed (redis mode;
+                     buffered in the API if Kafka is down, FR-MQ4). A click that can't be saved or buffered is
+                     logged and counted; the visitor still gets the 302 (FR-R6).
     4. 302 Found     Cache-Control: private, max-age=90. Never 301: browsers keep a 301 forever, so later
                      clicks would never reach us (lost from the counts) and the destination couldn't change.
 

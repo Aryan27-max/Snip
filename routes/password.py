@@ -29,6 +29,7 @@ from middleware.auth import check_password, hash_password
 from middleware.errors import AppError, unexpected
 from middleware.logs import get_logger
 from routes.validators import check_password_strength
+from services import outbox
 from services.magic_link import find_valid_link
 from services.mailer import send_otp_email, send_password_changed_email
 from services.otp import create_otp, seconds_until_resend, use_otp
@@ -103,6 +104,7 @@ async def forgot_password(body: ForgotIn, request: Request, db: AsyncSession = D
             return answer
         code = await create_otp(db, user, "reset")
         await send_otp_email(user, code, purpose="reset")  # if this fails (503), nothing is saved
+        await outbox.user_event(db, "password.reset_requested", user, how="forgot_password")  # for the audit log
         await db.commit()
         return answer
     except AppError:

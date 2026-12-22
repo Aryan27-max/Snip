@@ -34,12 +34,14 @@ from routes.links import (
     can_see_links,
     escape_like,
     get_link,
+    label,
     may_share,
     my_workspace_roles,
     record,
     share_info,
     shared_workspace_names,
 )
+from services import delayed
 from services.links import short_url
 from services.stats import clicks_since, csv_file
 
@@ -96,16 +98,22 @@ async def shared_with_me(me: User = Depends(can_see_links), db: AsyncSession = D
         raise await unexpected(db, "loading links shared with you", exc) from exc
 
 
+SHARED_HEADER = ["Short link", "Title", "Destination", "Workspace", "Shared by", "Shared on", "Access ends", "Clicks (30 days)"]
+
+
+async def shared_rows(db: AsyncSession, me: User) -> list[tuple]:
+    """"Shared with me" as a file has it. Also the report worker's "shared" export (services/reports.py)."""
+    return [
+        (s["link"]["short_url"], s["link"]["title"], s["link"]["destination"], s["link"]["workspace"], s["shared_by"],
+         s["shared_at"][:10], s["expires_at"][:10], s["clicks_30d"])
+        for s in await my_shares(db, me)
+    ]
+
+
 @router.get("/shared.csv")
 async def shared_with_me_csv(me: User = Depends(can_see_links), db: AsyncSession = Depends(get_db)):
     try:
-        rows = [
-            (s["link"]["short_url"], s["link"]["title"], s["link"]["destination"], s["link"]["workspace"], s["shared_by"],
-             s["shared_at"][:10], s["expires_at"][:10], s["clicks_30d"])
-            for s in await my_shares(db, me)
-        ]
-        header = ["Short link", "Title", "Destination", "Workspace", "Shared by", "Shared on", "Access ends", "Clicks (30 days)"]
-        return csv_file("snip-shared-with-me.csv", header, rows)
+        return csv_file("snip-shared-with-me.csv", SHARED_HEADER, await shared_rows(db, me))
     except Exception as exc:
         raise await unexpected(db, "exporting links shared with you", exc) from exc
 
@@ -205,10 +213,19 @@ async def share(link_id: int, body: ShareIn, me: User = Depends(can_share), db: 
 
         existing = await db.scalar(select(LinkShare).where(LinkShare.link_id == link.id, LinkShare.user_id == person.id))
         if existing is None:
-            db.add(LinkShare(link_id=link.id, user_id=person.id, shared_by=me.id, expires_at=until))
+            existing = LinkShare(link_id=link.id, user_id=person.id, shared_by=me.id, expires_at=until)
+            db.add(existing)
         else:  # sharing again: a new end date (and it counts as shared by you, today)
             existing.expires_at, existing.shared_by, existing.created_at = until, me.id, datetime.now(timezone.utc)
-        await record(db, link, me, "shared", {"with": person.full_name, "until": until.isoformat()})
+        again = existing.id is not None  # already shared with them: a new end date
+        await db.flush()  # gives a new share its id, for the event and the reminder
+        await record(db, link, me, "shared", {"with": person.full_name, "until": until.isoformat()},
+                     share_id=existing.id, viewer_id=person.id, viewer_name=person.full_name,
+                     expires_at=until.isoformat(), again=again)
+        # FR-DJ2: share.expiring a day before the end. An earlier reminder for an older end date finds the date
+        # changed when it arrives, and does nothing. Saved in the outbox with the share: both, or neither.
+        await delayed.remind_share_ending(db, link.company_id, existing.id, link.id, person.id, me.id, until,
+                                          link_label=label(link), viewer_name=person.full_name)
         await db.commit()
         log.info("User %s shared link %s with user %s until %s", me.id, link.id, person.id, until.date())
         return await shares_of(db, link.id)
@@ -234,7 +251,8 @@ async def unshare(link_id: int, user_id: int, me: User = Depends(can_share), db:
         if existing is None:
             raise AppError(404, "SHARE_NOT_FOUND", "This link isn't shared with that person.")
         await db.delete(existing)
-        await record(db, link, me, "unshared", {"with": existing.user.full_name if existing.user else None})
+        await record(db, link, me, "unshared", {"with": existing.user.full_name if existing.user else None},
+                     viewer_id=user_id)
         await db.commit()
         log.info("User %s removed user %s's share of link %s", me.id, user_id, link.id)
         return await shares_of(db, link.id)
