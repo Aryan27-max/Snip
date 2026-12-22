@@ -15,7 +15,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 RUN chmod 0755 docker/entrypoint.sh \
  && groupadd --gid 10001 snip \
- && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin snip
+ && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin snip \
+ && mkdir -p /data/reports && chown snip:snip /data/reports && chmod 0700 /data/reports
+# /data/reports: the report-files volume (Phase 21). A new named volume copies this folder's owner, so the
+# non-root app can write report files there.
 
 # Not root: a bug in the app can't change the image's files or read other containers' secrets.
 USER snip

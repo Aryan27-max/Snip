@@ -4,7 +4,8 @@
 #   api       http://localhost:8000   FastAPI: the API and the public short links  localhost:8000/<code>
 #   mailpit   http://localhost:8025   every email Snip sends (sign-in codes, invites) lands here
 #   worker    background jobs: saves queued clicks, clears old sessions, codes and Trash
-#   postgres, redis                   not published: only the containers reach them
+#   rabbitmq  http://localhost:15672  RabbitMQ's management UI (user snip; password in the mq-secret volume)
+#   postgres, redis, kafka            not published: only the containers reach them
 #   setup, migrate                    run once per start, then exit: make the secrets, upgrade the database
 #
 # Every published port is bound to 127.0.0.1: nothing here is reachable from other machines.
@@ -21,6 +22,7 @@ x-api-image: &api-image
   restart: unless-stopped
   environment: &api-env
     REDIS_URL: redis://redis:6379/0
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092  # RABBITMQ_URL is made from the secret file (docker/entrypoint.sh)
     SMTP_HOST: mailpit
     SMTP_PORT: "1025"
     APP_BASE_URL: http://localhost:${SNIP_WEB_PORT:-3000}
@@ -30,6 +32,10 @@ x-api-image: &api-image
     # The web container's fixed address: the only proxy whose X-Forwarded-For is believed (client_ip()).
     TRUSTED_PROXIES: 172.28.0.10
     INVITE_RESEND_SECONDS: ${INVITE_RESEND_SECONDS:-60}  # the Playwright run lowers it to test Resend quickly
+    REPORTS_DIR: /data/reports  # the report-files volume: the worker writes the files, the API sends them (Phase 21)
+    # System health (Phase 22): the company whose admins see it (not set: nobody). RabbitMQ's management API is
+    # found at http://rabbitmq:15672 inside this network; the image's default user may read it.
+    OPS_COMPANY_DOMAIN: ${OPS_COMPANY_DOMAIN:-}
     GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
     GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
 
@@ -43,6 +49,7 @@ services:
     volumes:
       - db-secret:/run/snip-db
       - app-secrets:/run/snip
+      - mq-secret:/run/snip-mq
 
   postgres:
     image: postgres:18-alpine
@@ -76,6 +83,57 @@ services:
       retries: 30
     networks: [snip]
 
+  # Module 4 (Phase 15): emails, notifications, audit, reports and delayed jobs. Same version as the local
+  # brew install. The entrypoint runs as root first, reads the generated password, then drops to "rabbitmq".
+  rabbitmq:
+    image: rabbitmq:4.4-management-alpine
+    restart: unless-stopped
+    entrypoint: ["sh", "-c", "export RABBITMQ_DEFAULT_PASS=\"$$(cat /run/snip-mq/rabbitmq_password)\" && exec docker-entrypoint.sh rabbitmq-server"]
+    environment:
+      RABBITMQ_DEFAULT_USER: snip
+      RABBITMQ_DEFAULT_VHOST: snip
+    volumes:
+      - mqdata:/var/lib/rabbitmq
+      - mq-secret:/run/snip-mq:ro
+    ports:
+      - "127.0.0.1:${SNIP_MQ_UI_PORT:-15672}:15672"  # the management UI only; AMQP (5672) stays inside
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+    networks: [snip]
+
+  # Module 4 (Phase 15): the click stream. One node that is both broker and controller (KRaft, no
+  # ZooKeeper). Topics are made by the app (services/kafka.py); auto-creation is off.
+  kafka:
+    image: apache/kafka:4.4.0
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+    networks: [snip]
+
   mailpit:
     image: axllent/mailpit:latest
     restart: unless-stopped
@@ -98,11 +156,15 @@ services:
     <<: *api-image
     volumes:
       - app-secrets:/run/snip:ro
+      - mq-secret:/run/snip-mq:ro
+      - report-files:/data/reports
     ports:
       - "127.0.0.1:${SNIP_API_PORT:-8000}:8000"
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      kafka: { condition: service_healthy }
       mailpit: { condition: service_started }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
@@ -116,9 +178,13 @@ services:
     command: ["python", "-m", "worker"]
     volumes:
       - app-secrets:/run/snip:ro
+      - mq-secret:/run/snip-mq:ro
+      - report-files:/data/reports
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      kafka: { condition: service_healthy }
     networks: [snip]
 
   web:
@@ -145,5 +211,9 @@ networks:
 volumes:
   pgdata:
   redisdata:
+  mqdata:
+  kafkadata:
+  mq-secret:
   db-secret:
   app-secrets:
+  report-files:  # built reports (company data): only the api and worker containers mount it

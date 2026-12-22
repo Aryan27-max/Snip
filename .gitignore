@@ -11,6 +11,9 @@ __pycache__/
 # Local database backups (contain password hashes)
 backups/
 
+# Report files the worker builds (Phase 21): company data, never committed
+report_files/
+
 # Snip's private signing key for ID tokens (Login with Snip)
 keys/
 

@@ -7,6 +7,7 @@ machine makes its own, into two Docker volumes that only the containers that nee
     /run/snip/app_password            snip_app, the API's and worker's login (row-level security applies)
     /run/snip/jwt_secret              signs sessions' CSRF values, click IP hashes …
     /run/snip/signing_key.pem         the RSA key for Login with Snip ID tokens (OIDC)
+    /run/snip-mq/rabbitmq_password    RabbitMQ's "snip" user. Read by: rabbitmq (as root, at start), api, worker
 
 Files are only (re)made when missing, so restarts keep the same secrets. Delete the volumes to start over:
     docker compose down -v
@@ -25,6 +26,7 @@ POSTGRES_UID = 70  # the postgres user in the postgres:*-alpine image
 
 DB = Path("/run/snip-db")
 APP = Path("/run/snip")
+MQ = Path("/run/snip-mq")
 
 
 def write(path: Path, data: bytes, uid: int, gid: int, mode: int) -> None:
@@ -40,7 +42,7 @@ def write(path: Path, data: bytes, uid: int, gid: int, mode: int) -> None:
 
 
 def main() -> None:
-    for folder, uid, gid in ((DB, POSTGRES_UID, SNIP_GID), (APP, SNIP_UID, SNIP_GID)):
+    for folder, uid, gid in ((DB, POSTGRES_UID, SNIP_GID), (APP, SNIP_UID, SNIP_GID), (MQ, 0, SNIP_GID)):
         folder.mkdir(parents=True, exist_ok=True)
         os.chown(folder, uid, gid)
         os.chmod(folder, 0o750)
@@ -49,6 +51,9 @@ def main() -> None:
     write(DB / "postgres_password", secrets.token_hex(24).encode(), POSTGRES_UID, SNIP_GID, 0o440)
     write(APP / "app_password", secrets.token_hex(24).encode(), SNIP_UID, SNIP_GID, 0o400)
     write(APP / "jwt_secret", secrets.token_hex(32).encode(), SNIP_UID, SNIP_GID, 0o400)
+    # Owned by root (the rabbitmq container reads it before dropping to its own user); api and worker read it
+    # through the group.
+    write(MQ / "rabbitmq_password", secrets.token_hex(24).encode(), 0, SNIP_GID, 0o440)
     if not (APP / "signing_key.pem").exists():
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())

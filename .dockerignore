@@ -4,6 +4,7 @@
 !.env.example
 keys/
 backups/
+report_files/
 .venv/
 **/__pycache__/
 .pytest_cache/
