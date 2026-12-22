@@ -44,7 +44,7 @@ password and a code). Signed-in browsers hold a server-side session in an httpOn
   custom alias (4+ characters; 1–3 only for coordinators). Codes are unique across all companies and
   case-blind, so `Sale` and `sale` can't both exist. Members edit and delete their own links; coordinators any
   link in workspaces they coordinate, and can hand a link to someone else. The short code never changes.
-  Deleting moves a link to Trash for 30 days (restorable, then erased by the worker). Every change is logged,
+  Deleting moves a link to Trash for 30 days (restorable, then erased by a delayed message). Every change is logged,
   and the history is shown to the owner and coordinators. Postgres policies enforce the same rules
 - **Public redirect**: `GET /<code>` answers `302 Found` to the destination (never 301, so edits apply at once
   and every click reaches us). Codes match whatever the case. An unknown code gets a 404 page, a link in Trash
@@ -66,10 +66,61 @@ password and a code). Signed-in browsers hold a server-side session in an httpOn
   year). The Viewer then sees that link and its stats, nothing else in its workspace, on a "Shared with me" page.
   An ended share stops working by itself. When a link goes over 5,000 clicks a minute, its workspace's
   coordinators see an alert on the Links page and the link's page
+- **Message brokers (Module 4 foundations)**: Kafka carries the click stream; RabbitMQ carries background work
+  (emails, in-app notifications, the audit log, reports, delayed jobs). Every message has one envelope
+  (`event_id` as a ULID, `type`, `company_id`, `occurred_at`, `payload`). Exchanges, queues, retry queues,
+  dead-letter queues and Kafka topics are declared in code at start-up. Consumers do each event's work once,
+  however often it's delivered (`processed_events`, committed with the work); a failing message is retried
+  on a schedule, then parked in `<queue>.dlq` with the reason
+- **Emails through RabbitMQ**: the API queues every email (sign-in codes and resets at priority 9, invites 5,
+  digests 1) and answers at once; the worker renders and sends it over SMTP, retrying temporary failures at
+  +10 s, +1 min and +10 min, and sending permanent ones (5xx, an expired code) straight to `email.send.dlq`.
+  Codes and one-time links travel encrypted inside the message and are never stored in the log. Admins see
+  every attempt on the **Email log** page (attempt n/4, the mail server's last answer, next try) and can
+  Retry a failed email; it's delivered once, even if it was retried twice. If RabbitMQ is down, emails are
+  sent directly, as before
+- **Idempotency-Key**: `POST /links` accepts an `Idempotency-Key` header. Sending the same request again with the
+  same key within 24 hours returns the first link (header `Idempotent-Replayed: true`) and creates nothing; the
+  same key with a different body is refused (422). The key is saved in the same transaction as the link, so
+  two requests racing with one key still make one link. The New link form sends one with every Create
+- **Delayed jobs (no cron)**: moving a link to Trash sends a RabbitMQ message that waits 30 days, then erases
+  the link, unless it was restored (or trashed again) in the meantime. Sharing a link sends a `share.expiring`
+  reminder for one day before the share ends, and an invite sends `invite.expiring` for 6 hours before it
+  ends; both wait on a ladder of fixed-wait queues (1 d, 1 h, 10 min, 1 min, 10 s, 1 s) and are checked when
+  they arrive, so a changed share or a resent, revoked or accepted invite sends nothing. They reach people as
+  notifications (below). The jobs go out through the outbox, so RabbitMQ being down only delays them; if an
+  erase message still never arrives, the clean-up job erases the link a day after its 30 days
+- **Events, notifications and the audit log**: every change worth telling (a link created, changed, moved to
+  Trash, restored, shared or unshared; a user invited, disabled, enabled or given another role; a password
+  reset asked for; a link over its click limit) is saved as an event in the `outbox` table in the same
+  transaction as the change. The worker's relay sends it to RabbitMQ within a second, so a crash between the
+  commit and the publish loses nothing, and the request never waits on RabbitMQ. Listeners are just queues
+  bound to event types. The notification worker tells the people concerned (the Viewer a link was shared with;
+  a link's owner when someone else changes it; coordinators when someone is disabled; the admin whose invite is
+  about to expire …) on a **Notifications** page with an unread count and Mark all as read, and by email if
+  they chose: each person picks in-app and/or email per kind, while sign-in codes and password resets are
+  always emailed. The audit worker writes one row per event to an append-only **Audit log** that admins read.
+  The same event delivered twice still makes one notice, one email and one audit row
+- **Reports**: coordinators, members and viewers ask for a click report (a PDF with a chart and tables, or a CSV
+  with every click) for one workspace or all of theirs, over up to a year of days counted in their time zone.
+  `POST /reports` answers 202 at once; the worker builds it in the background, and the **Reports** page shows its
+  place in line and its progress (queued → running → ready). The person is told in-app and, if they ticked it,
+  by a bulk email; the download works for 7 days. A failing build is tried 4 times (now, +30 s, +2 min,
+  +10 min), then the report is failed with the reason and its message waits in `reports.build.dlq`; Try again
+  asks anew. "Repeat every Monday 08:00" makes the week before's report each Monday. A report holds only what
+  its person can see (a viewer: the links shared with them), and links in Trash are left out. Export CSV on the
+  Links and "Shared with me" pages goes through the same pipeline
+- **System health**: an admin page with every queue (ready, unacked, consumers, messages in and acked per second,
+  retrying, dead letters, state), the totals, and a chart of the click queue's last hour. RabbitMQ's numbers come
+  from its management API, the clicks' from Kafka (here clicks run on Kafka, not on a RabbitMQ queue). A dead
+  letter, or a queue that keeps growing for 5 minutes, shows a warning and tells the admins in-app and by email.
+  The page shows every company's traffic together, so only the admins of the company that runs Snip
+  (`OPS_COMPANY_DOMAIN`) see it; every other company's admins don't
 - **Role-based access**: one permission matrix (`middleware/permissions.py`), mirrored in the UI and checked by tests
 - **Login with Snip (OIDC provider)**: discovery, JWKS, authorize page with consent, token endpoint, RS256 ID tokens
 - **Snip Cloud**: register apps, rotate the client secret, manage redirect URIs and members
-- **Uniform errors**: every failure is `{status_code, error, message}`
+- **Uniform errors**: every failure is `{status_code, error, message}`. No browser keeps an API answer
+  (`Cache-Control: no-store`) unless its route says otherwise, so one person's answers never reach the next
 
 ## Architecture
 
@@ -82,7 +133,12 @@ flowchart LR
     API --> R[("Redis")]
     WK["Worker<br/>python -m worker"] --> R
     WK --> DB
-    API -- SMTP --> MP["Mailpit :1025 / :8025"]
+    API --> KF[("Kafka<br/>clicks")]
+    API --> MQ[("RabbitMQ<br/>work and wait queues")]
+    KF --> WK
+    MQ --> WK
+    WK -. "outbox relay; reminder: next wait step" .-> MQ
+    WK -- SMTP --> MP["Mailpit :1025 / :8025"]
     API -- "OIDC" --> G["Google"]
     API -. "signs ID tokens" .-> K[["keys/ RSA key"]]
     X["XYZ app<br/>Next.js :3002"] -- "authorize redirect" --> FE
@@ -129,6 +185,7 @@ sequenceDiagram
     actor V as Visitor
     participant API as FastAPI
     participant R as Redis
+    participant K as Kafka
     participant DB as Postgres
     participant WK as Worker
     V->>API: GET /diwali-mix
@@ -144,16 +201,20 @@ sequenceDiagram
     alt unknown or in Trash
         API-->>V: 404 page / 410 page
     else live
-        API->>R: XADD the click to clicks:queue
+        API->>K: click.recorded (ULID event_id), wait for the ack
         API-->>V: 302 Location: destination
-        WK->>R: read clicks in batches of 500
-        WK->>DB: INSERT … ON CONFLICT DO NOTHING, then XACK
+        WK->>K: read up to 200 clicks
+        WK->>DB: one INSERT … ON CONFLICT (event_id) DO NOTHING, COMMIT
+        WK->>K: commit the offset (only now)
     end
 ```
 
 With `REDIRECT_MODE=postgres` (the PRD's Module 2 load lab) Redis is left out: the lookup and the click's
 `INSERT` both happen in Postgres during the request. In `redis` mode, if Redis fails or takes over 100 ms, the
-redirect quietly uses Postgres instead. Editing, deleting or restoring a link clears its cached answer, so the
+lookup quietly uses Postgres instead. If Kafka is down or takes over 200 ms, the click waits in the API's buffer
+(up to 1,000, sent again every second); only a full buffer loses a click, and `/health` counts it. A click read
+twice (the worker died after saving but before committing its offset, or the topic is replayed) is saved once,
+because `clicks.event_id` is unique. Editing, deleting or restoring a link clears its cached answer, so the
 very next click sees the change.
 
 ### Sign-up and onboarding
@@ -190,7 +251,8 @@ sequenceDiagram
 
 ## Quick start
 
-Requirements: Python 3.12+, Node 22.18+, Postgres 16+, Redis 7+, [Mailpit](https://mailpit.axllent.org/).
+Requirements: Python 3.12+, Node 22.18+, Postgres 16+, Redis 7+, RabbitMQ 4+, Kafka 4+ (KRaft),
+[Mailpit](https://mailpit.axllent.org/).
 
 ```bash
 # Backend
@@ -209,16 +271,29 @@ cd xyz && cp .env.example .env.local && npm install && npm run dev   # http://lo
 ```
 
 Redis must require a password and listen on `127.0.0.1` only (`requirepass` and `bind` in `redis.conf`).
+RabbitMQ and Kafka also listen on `127.0.0.1` only. RabbitMQ gets its own user and two vhosts, `snip` and
+`snip_test` (for the tests); the built-in `guest` account isn't used:
+
+```bash
+brew install rabbitmq kafka && brew services start rabbitmq && brew services start kafka
+rabbitmqctl add_vhost snip && rabbitmqctl add_vhost snip_test
+rabbitmqctl add_user snip '<a long random password>' && rabbitmqctl set_user_tags snip monitoring
+rabbitmqctl set_permissions -p snip snip '.*' '.*' '.*' && rabbitmqctl set_permissions -p snip_test snip '.*' '.*' '.*'
+```
+
+Then put `RABBITMQ_URL` and `KAFKA_BOOTSTRAP_SERVERS` in `.env`. In Kafka's `server.properties`, set
+`listeners=PLAINTEXT://127.0.0.1:9092,CONTROLLER://127.0.0.1:9093` and `auto.create.topics.enable=false`:
+Snip creates its topics itself. RabbitMQ's management UI is at http://localhost:15672.
 `--no-proxy-headers` leaves `X-Forwarded-For` to Snip, which reads it only from `TRUSTED_PROXIES`. Without the
 flag, uvicorn swaps the address of a proxy on 127.0.0.1 for the visitor's first, so Snip can't tell the request
 came through its proxy, and `COUNTRY_HEADER` is ignored. IP limits work either way.
-`GET /health` reports Postgres, Redis, whether the worker is running, and whether row-level security applies (it says so if the app is connected as a superuser). It also shows the redirect mode, how many clicks are waiting in the queue for the worker, and how many clicks couldn't be saved since the API started, and how many rate-limit checks were let through unchecked or refused because the counter store didn't answer in time. Mail is caught by Mailpit at http://localhost:8025. For "Login with Snip", create a project in Snip Cloud
+`GET /health` reports Postgres, Redis, RabbitMQ, Kafka, whether the worker is running, and whether row-level security applies (it says so if the app is connected as a superuser). It also shows the redirect mode, how many clicks are waiting in Kafka for the worker (`click_queue`), how many the API is holding while Kafka is down (`click_buffer`), and how many clicks couldn't be saved since the API started, and how many rate-limit checks were let through unchecked or refused because the counter store didn't answer in time. Mail is caught by Mailpit at http://localhost:8025. For "Login with Snip", create a project in Snip Cloud
 (`/cloud`), add the redirect URI `http://localhost:3002/login/snip`, and put the client ID and secret in
 `xyz/.env.local`. `SNIP_ISSUER` must equal `APP_BASE_URL` + `/api`.
 
 ## Run it with Docker
 
-One command starts everything: Postgres, Redis, Mailpit, the API, the worker and the web app.
+One command starts everything: Postgres, Redis, RabbitMQ, Kafka, Mailpit, the API, the worker and the web app.
 
 ```bash
 docker compose up --build          # http://localhost:3000 · API http://localhost:8000 · mail http://localhost:8025
@@ -228,9 +303,10 @@ docker compose down -v             # stop and erase the database and the secrets
 
 No `.env` is needed, and no secret is in the repository or an image. On the first start, the `setup`
 container makes a database owner password, the `snip_app` password, `JWT_SECRET` and the OIDC signing key
-into Docker volumes (`docker/make_secrets.py`). `migrate` then upgrades the database and gives `snip_app`
+and RabbitMQ's password into Docker volumes (`docker/make_secrets.py`). `migrate` then upgrades the database and gives `snip_app`
 its password, sending Postgres only the hash. The API and the worker connect as `snip_app` and never see
-the owner's password. Ports are bound to `127.0.0.1` only. Postgres and Redis aren't published at all.
+the owner's password. Ports are bound to `127.0.0.1` only. Postgres, Redis, Kafka and RabbitMQ's AMQP port aren't published
+at all; RabbitMQ's management UI is on http://localhost:15672.
 The containers run as non-root users.
 
 To run beside a local dev setup that already uses 8000/3000/8025:
@@ -248,39 +324,72 @@ All settings come from `.env` (see `.env.example`). The main ones:
 | `JWT_SECRET` | Key for code HMACs and CSRF values |
 | `SESSION_HOURS`, `SESSION_IDLE_MINUTES` | Session hard end (12 h) and idle end (30 min) |
 | `PWNED_PASSWORDS_CHECK` | Also check new passwords against Have I Been Pwned |
-| `REDIS_URL` | Redis: rate limits, short-link cache, click queue |
+| `REDIS_URL` | Redis: rate limits and the short-link cache |
 | `RATE_LIMIT_BACKEND` | `redis` (default) or `postgres`: where the rate-limit counters live |
 | `RATE_LIMIT_TIMEOUT_MS` | A counter check slower than this (100 ms) counts as failed |
 | `TRUSTED_PROXIES` | Addresses allowed to set the client IP with `X-Forwarded-For` (the Next.js proxy) |
-| `REDIRECT_MODE` | `redis` (default: cached lookups, clicks queued for the worker) or `postgres` (Module 2: everything in Postgres) |
+| `REDIRECT_MODE` | `redis` (default: cached lookups, clicks through Kafka to the worker) or `postgres` (Module 2: everything in Postgres) |
+| `KAFKA_SEND_TIMEOUT_MS`, `CLICK_BUFFER_SIZE`, `KAFKA_RETRY_SECONDS` | How long a redirect waits for Kafka (200 ms), how many clicks the API buffers while Kafka is down (1,000), and how long redirects skip Kafka after a failure (5 s) |
+| `CLICK_BATCH` | Clicks the worker saves per INSERT (200) |
 | `REDIS_TIMEOUT_MS` | A redirect cache or click-queue call slower than this (100 ms) falls back to Postgres |
 | `REDIS_MAX_CONNECTIONS`, `REDIS_POOL_WAIT_MS` | Redis connections per API process (500), and how long a request waits for a free one (100 ms) |
+| `RABBITMQ_URL` | RabbitMQ (user, password, vhost `snip`): emails, notifications, audit, reports, delayed jobs |
+| `KAFKA_BOOTSTRAP_SERVERS` | Kafka broker address: the click stream |
+| `KAFKA_TOPIC_PREFIX` | Put in front of every Kafka topic name (the tests use `snip-test-`) |
+| `BROKER_TIMEOUT_SECONDS` | How long RabbitMQ or Kafka gets to answer before it counts as unreachable (3) |
+| `PROCESSED_EVENTS_DAYS` | How long consumers remember which events they've handled (30) |
 | `COUNTRY_HEADER` | Header your proxy puts the visitor's country in, e.g. `CF-IPCountry` (empty: no country) |
 | `DB_POOL_SIZE` | Postgres connections per API process (20); request 21 waits for a free one |
-| `SMTP_*` | Outgoing mail (Mailpit locally) |
+| `SMTP_*` | Outgoing mail (Mailpit locally); `SMTP_TIMEOUT_SECONDS` gives one send 10 s |
+| `EMAIL_PREFETCH` | Emails the worker takes from RabbitMQ at a time (1, so a sign-in code is never behind bulk mail it already took) |
+| `RABBIT_RETRY_SECONDS` | After RabbitMQ fails, the API skips it for this long (30) and sends emails directly |
+| `IDEMPOTENCY_HOURS` | How long an `Idempotency-Key` on `POST /links` is remembered (24) |
+| `TRASH_ERASE_SECONDS` | How long a Trash link's erase message waits (`TRASH_DAYS`, 30 days; the tests use 2 s). At most 10 years: RabbitMQ refuses a longer wait |
+| `TRASH_BACKSTOP_HOURS` | If that message never arrived, the clean-up job erases the link this long after its 30 days (24) |
+| `SHARE_REMINDER_HOURS`, `INVITE_REMINDER_HOURS` | When `share.expiring` and `invite.expiring` go out: this long before the end (24, 6) |
+| `OUTBOX_RELAY_SECONDS` | How often the worker's relay sends the outbox's waiting events to RabbitMQ (0.5) |
+| `OUTBOX_KEEP_DAYS` | Sent outbox rows are deleted after this many days (7); unsent ones always stay |
+| `REPORTS_DIR` | Folder the worker writes report files to and the API downloads them from (`report_files/` here, a shared volume in Docker) |
+| `REPORT_LINK_DAYS`, `REPORTS_KEEP_DAYS` | A ready report downloads for 7 days; its row stays on the Reports page for 30 |
+| `REPORTS_WAITING_MAX` | Reports one person may have waiting or being built at once (5) |
+| `REPORT_MAX_DAYS`, `REPORT_CSV_MAX_ROWS` | The most days one report covers (366) and the most rows one CSV holds (500,000) |
+| `REPORT_SCHEDULE_SECONDS` | How often the worker looks for Monday reports that are due (60) |
+| `OPS_COMPANY_DOMAIN` | The company that runs Snip, e.g. `acme.in`: only its admins see System health and get its warnings. Not set: nobody |
+| `RABBITMQ_MANAGEMENT_URL` | RabbitMQ's management API, for System health (default: `RABBITMQ_URL`'s host, port 15672). `RABBITMQ_URL`'s user needs the read-only `monitoring` tag |
+| `HEALTH_SAMPLE_SECONDS`, `HEALTH_HISTORY_MINUTES` | The worker reads every queue every 10 s and keeps the last 60 minutes for the chart |
+| `HEALTH_GROWING_MINUTES`, `HEALTH_QUIET_MINUTES` | A queue deeper at every minute mark for 5 minutes is "growing"; a warning that clears and comes back within 60 minutes isn't told again |
 | `OTP_*`, `RESET_*`, `INVITE_*` | Code and link lifetimes, attempts and cooldowns |
 | `APP_BASE_URL` | Public address; links in emails and the OIDC issuer |
 | `SHORT_LINK_BASE_URL` | Address short links are shown with, e.g. `http://localhost:8000/dw` |
 | `TRASH_DAYS` | Days a deleted link stays in Trash before it's erased (30) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Sign in with Google |
 
-`.env`, `keys/` and `backups/` are git-ignored.
+`.env`, `keys/`, `backups/` and `report_files/` are git-ignored.
 
 ## Project layout
 
 ```text
 main.py, config.py     app setup and settings
-worker.py              background jobs (heartbeat, saving queued clicks, clean-up of ended sessions, codes and
-                       old Trash)
+worker.py              background jobs (heartbeat, the outbox relay, the Kafka click writer, the Monday reports,
+                       the System health sampler, clean-up of ended sessions, codes, old processed_events, sent
+                       outbox rows, old reports and the Trash safety net) and six consumers (emails, Trash erase, delayed reminders,
+                       notifications, the audit log, reports); declares both brokers on start
 routes/                API endpoints (auth, invites, companies, users, workspaces, links, password, google, oidc,
-                       cloud, oauth), link stats and CSV, link sharing, QR codes and the redirect test, and,
+                       cloud, oauth, the admin's email and audit logs, System health, notifications, reports), link stats and CSV, link sharing, QR codes and the redirect test, and,
                        registered last, the public redirect /{code}
 services/              logic: sessions, codes, passwords, magic links, short-link rules, the redirect's lookup
-                       and cache, clicks and their queue, stats and CSV, limit alerts, QR codes, the destination
-                       check, mail, Google OIDC, signing keys, OAuth
+                       and cache, clicks (sent to Kafka, buffered, saved by the click writer), stats and CSV, limit alerts, QR codes, the destination
+                       check, mail, Google OIDC, signing keys, OAuth; Module 4: the event envelope
+                       (events.py), RabbitMQ topology, publishing and consumers (rabbit.py), Kafka topics
+                       (kafka.py), start-up and health for both (messaging.py), exactly-once work
+                       (processed_events.py), the email worker (email_worker.py), Idempotency-Key
+                       (idempotency.py), delayed jobs: Trash erase and reminders (delayed.py), the outbox
+                       and its relay (outbox.py), notifications and choices (notifications.py), the audit
+                       log (audit.py), reports and their PDF (reports.py, report_pdf.py), System health
+                       (system_health.py)
 database/              Postgres engine, models, tenant context for RLS, app-role setup, Redis client
 middleware/            auth (hashing, session check, roles), errors, logging
-alembic/versions/      migrations 0001–0015
+alembic/versions/      migrations 0001–0021
 templates/             email pages, link pages, and the short-link pages (404, 410, 429, preview)
 tests/                 pytest suite (throwaway database per run)
 e2e/                   Playwright tests of the main flows, run against docker compose
@@ -294,7 +403,8 @@ xyz/                   example app using Login with Snip
 ## Tests
 
 ```bash
-.venv/bin/pytest          # backend: temporary Postgres database, Redis database 15
+.venv/bin/pytest          # backend: temporary Postgres database, Redis database 15, RabbitMQ vhost snip_test,
+                          # Kafka topics snip-test-* (RabbitMQ and Kafka must be running)
 cd xyz && npm test        # XYZ: ID token and signed-cookie checks
 ```
 
@@ -327,3 +437,24 @@ sh loadtest/run_all.sh postgres && .venv/bin/python loadtest/report.py   # → l
 anything else. Each run starts by emptying `rate_limits` and `clicks`. The report has p50/p95, requests per
 second, DB connections, row-lock waits and dead tuples at 4 load levels, the hot-row and burst runs, and the
 answers to Q1–Q5.
+
+### Module 4 lab (failure drills)
+
+```bash
+.venv/bin/python loadtest/lab.py up            # the lab's own Kafka (:19092), Mailpit (:11025, web :18025), two switches
+.venv/bin/python loadtest/lab.py db --fresh    # the throwaway database snip_load
+.venv/bin/python loadtest/env.py MODE=redis SWITCHED=1 .venv/bin/python loadtest/drills.py postgres
+#   then the same with rabbitmq, kafka, overflow, kill, otp and mail (the mail drill takes about 19 minutes)
+.venv/bin/python loadtest/report4.py           # → loadtest/module4.html
+.venv/bin/python loadtest/lab.py down
+```
+
+Each drill starts its own API (4 processes) and worker on port 8001, breaks one thing while traffic comes in, and
+checks what the PRD expects (section 19): every redirect still answered with a 302, no event lost or saved twice,
+emails retried and then sent exactly once. The app reaches Postgres and RabbitMQ through switches that drop every
+connection, as stopping a container does. The Postgres switch can also hold each reply 250 ms, so the kill -9
+drill can kill the worker after a batch is saved and before Kafka is told. Kafka and Mailpit are the lab's own
+copies, stopped and started for real.
+Homebrew's services are never touched. Keep the laptop awake (lid open, on power): a drill stops by itself if the
+computer sleeps, because timings taken across a sleep mean nothing. The tests share the `snip_test` vhost, so don't
+run them while a drill runs.
