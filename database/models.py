@@ -10,6 +10,10 @@
                ├─< workspaces ─< links ─< clicks   (Phases 7–9: short links and their visits)
                │                       ├─< link_shares, link_alerts   (Phase 10: one link for a Viewer; limit alerts)
                │
+               ├─< outbox, audit_log             (Phase 20: events waiting for RabbitMQ; who did what)
+               ├─< notifications, notification_prefs >── users   (Phase 20: in-app notices; choices)
+               ├─< reports, report_schedules >── users   (Phase 21: built in the background; every Monday)
+               │
                └─< oauth_clients   (Snip Cloud projects: apps that use "Login with Snip")
                        ├──< oauth_redirect_uris   (where Snip may send the browser back)
                        ├──< project_members >── users   (who may sign in to the app: admin or viewer)
@@ -18,9 +22,10 @@
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, Uuid, func, text
+from sqlalchemy import (BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Identity, SmallInteger, String,
+                        UniqueConstraint, Uuid, func, text)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -332,7 +337,7 @@ class LinkEvent(Base):
 
 class Click(Base):
     """One visit to a short link (Phase 9, migration 0014). Written by the redirect (postgres mode) or by the
-    worker from the Redis queue (redis mode). Never the visitor's IP address: only an HMAC of it."""
+    worker from Kafka (redis mode). Never the visitor's IP address: only an HMAC of it."""
 
     __tablename__ = "clicks"
 
@@ -345,7 +350,7 @@ class Click(Base):
     country: Mapped[str | None] = mapped_column(String(2))  # 2 letters, from the proxy's header (COUNTRY_HEADER)
     ip_hash: Mapped[str] = mapped_column(String(32))
     is_bot: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))  # link-preview bots: not counted
-    queue_id: Mapped[str | None] = mapped_column(String(30))  # its Redis Stream id: saved once even if retried
+    event_id: Mapped[str | None] = mapped_column(String(26))  # its ULID from Kafka: saved once even if read twice (0017)
 
 
 class LinkShare(Base):
@@ -381,3 +386,180 @@ class LinkAlert(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     link: Mapped[Link] = relationship()
+
+
+class ProcessedEvent(Base):
+    """One message a consumer has already handled (Phase 15, migration 0016; PRD FR-ID1, "processed_events").
+
+    Brokers deliver at least once, so a message can arrive twice. Before doing the work, a consumer INSERTs
+    (consumer, event_id) in the SAME transaction as the work: if the row was already there, it's a duplicate
+    and nothing is done. Work and row are committed together, or neither is (services/processed_events.py)."""
+
+    __tablename__ = "processed_events"
+
+    consumer: Mapped[str] = mapped_column(String(50), primary_key=True)  # e.g. "email", "audit"
+    event_id: Mapped[str] = mapped_column(String(26), primary_key=True)  # the event's ULID
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))
+    processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class EmailLog(Base):
+    """One email the worker tried to send (Phase 17, migration 0018; PRD FR-EM1, EM4): what, to whom, how many
+    attempts, the SMTP server's last answer, when it's tried next. Never the subject or the body (codes, links)."""
+
+    __tablename__ = "email_log"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(26), unique=True)  # the email.send message's ULID
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))
+    user_id: Mapped[int | None]
+    template: Mapped[str] = mapped_column(String(40))  # "otp", "invite", "digest" ...
+    recipient: Mapped[str] = mapped_column(String(320))
+    priority: Mapped[int] = mapped_column(SmallInteger, default=0)
+    status: Mapped[str] = mapped_column(String(10))  # queued / sent / retrying / failed
+    attempts: Mapped[int] = mapped_column(SmallInteger, default=0)
+    last_response: Mapped[str | None] = mapped_column(String(500))  # e.g. "250 OK" or "421 try later"
+    next_try_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class IdempotencyKey(Base):
+    """A request someone may send again (Phase 18, migration 0019; PRD FR-ID2): POST /links with an
+    Idempotency-Key header. Saved in the same transaction as what the request created, with its response."""
+
+    __tablename__ = "idempotency_keys"
+
+    user_id: Mapped[int] = mapped_column(primary_key=True)
+    endpoint: Mapped[str] = mapped_column(String(60), primary_key=True)  # "POST /links"
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)  # what the client sent
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))
+    request_hash: Mapped[str] = mapped_column(String(64))  # sha256 of the body: same request, or a reused key?
+    status_code: Mapped[int | None] = mapped_column(SmallInteger)
+    response: Mapped[dict | None] = mapped_column(JSONB)  # the first response, replayed as it was
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Outbox(Base):
+    """An event waiting to be sent to RabbitMQ (Phase 20, migration 0020; PRD FR-MQ6). Written in the same
+    transaction as the change it tells about; the relay in the worker publishes it and sets published_at
+    (services/outbox.py). So a crash between the commit and the publish loses nothing."""
+
+    __tablename__ = "outbox"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))
+    event_id: Mapped[str] = mapped_column(String(26), unique=True)
+    type: Mapped[str] = mapped_column(String(100))  # link.shared, user.invited, trash.erase ...
+    payload: Mapped[dict] = mapped_column(JSONB, server_default="{}")
+    exchange: Mapped[str] = mapped_column(String(20))  # snip.events, or snip.delay for a message that waits
+    routing_key: Mapped[str] = mapped_column(String(100))
+    delay_ms: Mapped[int | None] = mapped_column(BigInteger)  # how long it waits in RabbitMQ (trash.erase)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # the event's occurred_at
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # NULL: not sent yet
+
+
+class Notification(Base):
+    """One in-app notice for one person (Phase 20, migration 0020; PRD FR-N1): the Notifications page.
+    At most one per person per event (UNIQUE user_id, event_id), however often the event is delivered (AC19)."""
+
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    event_id: Mapped[str] = mapped_column(String(26))
+    type: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(String(500), server_default="")
+    link: Mapped[str | None] = mapped_column(String(300))  # a page of the app, e.g. /shared
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class NotificationPref(Base):
+    """A person's choice for one kind of notice (Phase 20; PRD FR-N2): in-app and/or email. No row = the default
+    of that kind (services/notifications.py, KINDS). Sign-in codes and resets can't have a row: always on."""
+
+    __tablename__ = "notification_prefs"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(40), primary_key=True)
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))
+    in_app: Mapped[bool] = mapped_column(Boolean)
+    email: Mapped[bool] = mapped_column(Boolean)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AuditLog(Base):
+    """One event in the company's audit log (Phase 20; PRD "audit_log, append-only"): who did what to what, and
+    when. The audit worker adds one row per event (UNIQUE event_id); the app can't change or delete rows."""
+
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))
+    event_id: Mapped[str] = mapped_column(String(26), unique=True)
+    event: Mapped[str] = mapped_column(String(100))  # the event type
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))  # None: Snip itself
+    target: Mapped[str | None] = mapped_column(String(100))  # e.g. "link:12"
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    details: Mapped[dict] = mapped_column(JSONB, server_default="{}")
+
+
+class ReportSchedule(Base):
+    """"Repeat every Monday 08:00" (Phase 21, migration 0021; PRD FR-RP6): each Monday at 08:00 in the person's
+    time zone, the worker's scheduler makes a report of the 7 days before, as if they had asked for it."""
+
+    __tablename__ = "report_schedules"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    workspace_id: Mapped[int | None] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))  # None: all theirs
+    format: Mapped[str] = mapped_column(String(3))  # pdf / csv
+    email_me: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    time_zone: Mapped[str] = mapped_column(String(64))
+    next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    workspace: Mapped[Workspace | None] = relationship()
+
+
+class Report(Base):
+    """One report someone asked for (Phase 21, migration 0021; PRD FR-RP1–RP7), built by the report worker
+    (services/reports.py): queued → running (progress 0–100) → ready (the file, for 7 days) → expired; or failed
+    after 4 tries; or cancelled. The file is on disk, never in the database."""
+
+    __tablename__ = "reports"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    company_id: Mapped[int] = mapped_column(server_default=text("snip_company()"))
+    requested_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    schedule_id: Mapped[int | None] = mapped_column(ForeignKey("report_schedules.id", ondelete="SET NULL"))
+    scheduled: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))  # made by a schedule (FR-RP6)
+    kind: Mapped[str] = mapped_column(String(10), server_default="clicks")  # clicks / links / shared
+    workspace_id: Mapped[int | None] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))  # None: all theirs
+    starts_on: Mapped[date | None] = mapped_column(Date)  # the click report's days, both included
+    ends_on: Mapped[date | None] = mapped_column(Date)
+    time_zone: Mapped[str] = mapped_column(String(64), server_default="UTC")
+    format: Mapped[str] = mapped_column(String(3))  # pdf / csv
+    filters: Mapped[dict] = mapped_column(JSONB, server_default="{}")  # the Links list's tab, search, tag, order
+    email_me: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    status: Mapped[str] = mapped_column(String(10), server_default="queued")
+    progress: Mapped[int] = mapped_column(SmallInteger, server_default="0")
+    step: Mapped[str | None] = mapped_column(String(60))
+    attempts: Mapped[int] = mapped_column(SmallInteger, server_default="0")
+    error: Mapped[str | None] = mapped_column(String(300))
+    next_try_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    file_name: Mapped[str | None] = mapped_column(String(200))
+    file_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    workspace: Mapped[Workspace | None] = relationship()
