@@ -21,7 +21,7 @@ BCRYPT_ROUNDS = int(os.getenv("BCRYPT_ROUNDS", "12"))
 # SHA-1 hash leave the server: "k-anonymity"). Off by default; the built-in list is always checked.
 PWNED_PASSWORDS_CHECK = os.getenv("PWNED_PASSWORDS_CHECK", "false").lower() == "true"
 
-# Redis: rate limits, the short-link cache and the click queue. Postgres stays the source of truth.
+# Redis: rate limits and the short-link cache (clicks go through Kafka, below). Postgres stays the source of truth.
 # Locally it runs with a password and listens on 127.0.0.1 only: redis://:PASSWORD@127.0.0.1:6379/0
 REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
 
@@ -45,6 +45,7 @@ SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 SMTP_STARTTLS = os.getenv("SMTP_STARTTLS", "false").lower() == "true"
 SMTP_FROM = os.getenv("SMTP_FROM", "Snip <no-reply@snip.local>")
+SMTP_TIMEOUT_SECONDS = float(os.getenv("SMTP_TIMEOUT_SECONDS", "10"))  # one send gives up after this (FR-EM1)
 
 # Login code (OTP)
 OTP_MINUTES = int(os.getenv("OTP_MINUTES", "10"))
@@ -61,7 +62,7 @@ SHORT_LINK_BASE_URL = os.getenv("SHORT_LINK_BASE_URL", "http://localhost:8000").
 TRASH_DAYS = int(os.getenv("TRASH_DAYS", "30"))  # a deleted link can be restored this long, then it's erased
 
 # The public redirect (Phase 9, services/redirects.py). How a click is served:
-#   redis    → the code's answer is cached in Redis; the click goes on a Redis queue and the worker saves it
+#   redis    → the code's answer is cached in Redis; the click goes to Kafka and the worker's click writer saves it
 #   postgres → Module 2 on purpose: every click looks the code up in Postgres and INSERTs the click there,
 #              before the 302. (Set RATE_LIMIT_BACKEND=postgres too, for all three Postgres calls per click.)
 REDIRECT_MODE = os.getenv("REDIRECT_MODE", "redis").strip().lower()
@@ -73,6 +74,71 @@ REDIS_TIMEOUT_MS = int(os.getenv("REDIS_TIMEOUT_MS", "100"))
 # (database/redis.py). Redis itself allows 10,000 clients by default.
 REDIS_MAX_CONNECTIONS = int(os.getenv("REDIS_MAX_CONNECTIONS", "500"))
 REDIS_POOL_WAIT_MS = int(os.getenv("REDIS_POOL_WAIT_MS", "100"))
+
+# Module 4 (Phase 15+): the two message brokers. Who goes where:
+#   Kafka     the click stream: many small events per second, kept in order per link, replayable
+#   RabbitMQ  work for the background: emails, in-app notifications, the audit log, reports, delayed jobs
+# Locally both listen on 127.0.0.1 only. RabbitMQ has its own user and the vhost "snip" (tests use "snip_test").
+RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://127.0.0.1:5672/snip")
+KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:9092")
+# Put in front of every Kafka topic name, so the test run's topics never mix with the real ones.
+KAFKA_TOPIC_PREFIX = os.getenv("KAFKA_TOPIC_PREFIX", "")
+# How long a broker gets to answer (connect, declare, health check) before we call it unreachable.
+BROKER_TIMEOUT_SECONDS = float(os.getenv("BROKER_TIMEOUT_SECONDS", "3"))
+# Clicks on Kafka (Phase 16, services/clicks.py). The redirect waits at most KAFKA_SEND_TIMEOUT_MS for Kafka to
+# confirm a click; slower or down, the click goes into this API process's buffer (CLICK_BUFFER_SIZE clicks), which
+# is sent again every second. A full buffer drops the click and counts it as lost (PRD FR-MQ4).
+KAFKA_SEND_TIMEOUT_MS = int(os.getenv("KAFKA_SEND_TIMEOUT_MS", "200"))
+CLICK_BUFFER_SIZE = int(os.getenv("CLICK_BUFFER_SIZE", "1000"))
+# After Kafka fails, the redirect doesn't try it again for this long (straight to the buffer): a broker that's
+# down must not make every visitor wait for a connection attempt. The buffer's own resend keeps trying.
+KAFKA_RETRY_SECONDS = float(os.getenv("KAFKA_RETRY_SECONDS", "5"))
+# The click writer (in the worker) saves at most this many clicks per INSERT (PRD FR-MQ5: batches of 200).
+CLICK_BATCH = int(os.getenv("CLICK_BATCH", "200"))
+# processed_events rows (the "already done?" check) are kept this long, then the cleanup job deletes them.
+# A message replayed after that would be done again, so keep it longer than any retry or replay window.
+PROCESSED_EVENTS_DAYS = int(os.getenv("PROCESSED_EVENTS_DAYS", "30"))
+# Emails (Phase 17): the worker takes EMAIL_PREFETCH at a time from email.send. 1 means a sign-in code queued
+# behind 500 digests is the very next one sent (priorities only reorder what the worker hasn't taken yet).
+EMAIL_PREFETCH = int(os.getenv("EMAIL_PREFETCH", "1"))
+RABBIT_RETRY_SECONDS = float(os.getenv("RABBIT_RETRY_SECONDS", "30"))  # after RabbitMQ fails, emails skip it this long
+# Idempotency-Key (Phase 18): a repeat of POST /links with the same key within this many hours gets the first answer.
+IDEMPOTENCY_HOURS = int(os.getenv("IDEMPOTENCY_HOURS", "24"))
+# Delayed jobs (Phase 19, services/delayed.py). Moving a link to Trash sends a message that waits this long in
+# RabbitMQ, then erases the link (FR-DJ1). Normally TRASH_DAYS; the tests shorten it (AC22: "short TTL in test
+# config"). RabbitMQ 4.4 accepts a wait of up to 10 years (tested; it refuses anything longer).
+TRASH_ERASE_SECONDS = int(os.getenv("TRASH_ERASE_SECONDS", str(TRASH_DAYS * 24 * 3600)))
+if not 1 <= TRASH_ERASE_SECONDS <= 10 * 365 * 24 * 3600:
+    raise RuntimeError("TRASH_ERASE_SECONDS (TRASH_DAYS in seconds) must be between 1 second and 10 years")
+# Safety net: if that message was never sent (RabbitMQ down at the time), the clean-up job erases the link this
+# many hours after its 30 days instead. (Phase 20's outbox makes sure the message is always sent.)
+TRASH_BACKSTOP_HOURS = int(os.getenv("TRASH_BACKSTOP_HOURS", "24"))
+SHARE_REMINDER_HOURS = int(os.getenv("SHARE_REMINDER_HOURS", "24"))  # share.expiring: this long before a share ends (FR-DJ2)
+INVITE_REMINDER_HOURS = int(os.getenv("INVITE_REMINDER_HOURS", "6"))  # invite.expiring: this long before an invite ends (FR-DJ3)
+# The outbox (Phase 20, services/outbox.py): events are saved with the change they tell about, and the worker's
+# relay sends them to RabbitMQ every OUTBOX_RELAY_SECONDS. Sent rows are kept OUTBOX_KEEP_DAYS, then deleted.
+OUTBOX_RELAY_SECONDS = float(os.getenv("OUTBOX_RELAY_SECONDS", "0.5"))
+OUTBOX_KEEP_DAYS = int(os.getenv("OUTBOX_KEEP_DAYS", "7"))
+# Reports (Phase 21, services/reports.py). Their files are kept in REPORTS_DIR (a folder here; a shared volume in
+# Docker) and can be downloaded for REPORT_LINK_DAYS once ready; then the clean-up job deletes them, and the
+# report's row after REPORTS_KEEP_DAYS. One person may have REPORTS_WAITING_MAX reports waiting or running at once.
+REPORTS_DIR = Path(os.getenv("REPORTS_DIR", str(Path(__file__).parent / "report_files")))
+REPORT_LINK_DAYS = int(os.getenv("REPORT_LINK_DAYS", "7"))
+REPORTS_KEEP_DAYS = int(os.getenv("REPORTS_KEEP_DAYS", "30"))
+REPORTS_WAITING_MAX = int(os.getenv("REPORTS_WAITING_MAX", "5"))
+REPORT_MAX_DAYS = int(os.getenv("REPORT_MAX_DAYS", "366"))  # the most days one click report covers
+REPORT_CSV_MAX_ROWS = int(os.getenv("REPORT_CSV_MAX_ROWS", "500000"))  # clicks (or links) in one CSV file
+REPORT_SCHEDULE_SECONDS = float(os.getenv("REPORT_SCHEDULE_SECONDS", "60"))  # how often the scheduler looks for due ones
+# System health (Phase 22, services/system_health.py). The page shows every company's traffic together, so only the
+# admins of the company that runs Snip see it and get its warnings: the company whose domain is OPS_COMPANY_DOMAIN
+# (e.g. "acme.in"). Not set: nobody. RabbitMQ's numbers come from its management API, with RABBITMQ_URL's user
+# (it needs the read-only "monitoring" tag); its address is RABBITMQ_URL's host on port 15672 unless set here.
+OPS_COMPANY_DOMAIN = os.getenv("OPS_COMPANY_DOMAIN", "").strip().lower()
+RABBITMQ_MANAGEMENT_URL = os.getenv("RABBITMQ_MANAGEMENT_URL", "").rstrip("/")
+HEALTH_SAMPLE_SECONDS = float(os.getenv("HEALTH_SAMPLE_SECONDS", "10"))  # how often the worker samples every queue
+HEALTH_HISTORY_MINUTES = int(os.getenv("HEALTH_HISTORY_MINUTES", "60"))  # samples kept, for the click-queue chart
+HEALTH_GROWING_MINUTES = int(os.getenv("HEALTH_GROWING_MINUTES", "5"))  # FR-OPS2: "a queue depth growing for 5 minutes"
+HEALTH_QUIET_MINUTES = int(os.getenv("HEALTH_QUIET_MINUTES", "60"))  # a warning that clears and comes back sooner isn't told again
 # A header with the visitor's country (2 letters) that your proxy or CDN adds, e.g. CF-IPCountry on Cloudflare.
 # Read only from TRUSTED_PROXIES. Empty: clicks are saved without a country.
 COUNTRY_HEADER = os.getenv("COUNTRY_HEADER", "").strip()

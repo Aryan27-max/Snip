@@ -14,24 +14,33 @@ A click row (migration 0014):
 
 How it reaches Postgres (REDIRECT_MODE):
     postgres   save_now(): one INSERT in the request, before the 302 (Module 2, FR-R5)
-    redis      queue(): one XADD to the Redis Stream "clicks:queue", and the worker's save_queued() moves the
-               clicks into Postgres in batches (Module 4: "the click insert moves behind a queue")
+    redis      send(): the click becomes a "click.recorded" event (services/events.py) and goes to the Kafka
+               topic "clicks", keyed by link id. The redirect waits for Kafka's confirmation (acks=all, at most
+               KAFKA_SEND_TIMEOUT_MS), then answers; it never waits for Postgres (PRD FR-MQ3).
+               The click writer in the worker (ClickWriter) reads the topic in batches of up to 200, saves each
+               batch with one INSERT per company, commits, and only THEN tells Kafka how far it got (FR-MQ5).
 
-If saving fails, the visitor still gets the 302 (FR-R6: a lost click is better than a broken link). The
-click is logged as lost and counted in "clicks_lost" on /health: students record how often it happens.
+If Kafka is down or slow, the click goes into this API process's buffer (up to CLICK_BUFFER_SIZE, 1,000), and
+flush_buffer() sends it again every second until Kafka is back (FR-MQ4). If the buffer is full, the click is
+dropped, logged and counted in "clicks_lost" on /health: the visitor still gets the 302 (FR-R6).
+
+Exactly one row per click (AC9, AC15, AC16): every click has an event_id (a ULID) made once in the redirect.
+clicks.event_id is unique and the writer inserts with ON CONFLICT DO NOTHING, so a click read twice (the writer
+crashed after saving but before committing its place, a timed-out send that got through anyway and was sent
+again from the buffer, a replay of the topic) is saved once.
 """
 
 import asyncio
 import hashlib
 import hmac
 import re
-import socket
+from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
+from aiokafka import AIOKafkaConsumer
 from fastapi import Request
-from redis.exceptions import ResponseError
 from sqlalchemy import insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DataError, IntegrityError
@@ -39,22 +48,19 @@ from sqlalchemy.exc import DataError, IntegrityError
 import config
 from database import db as database
 from database.models import Click, Link
-from database.redis import redis
 from database.tenant import SYSTEM, apply_context
 from middleware.logs import get_logger
+from services import kafka
+from services.events import BadEvent, Event, new_event
 from services.rate_limit import client_ip
 
 log = get_logger("services.clicks")
 
-QUEUE = "clicks:queue"  # the Redis Stream
-GROUP = "savers"  # its consumer group: every worker reads as part of it, so each click goes to one worker
-CONSUMER = f"saver-{socket.gethostname()}"
-QUEUE_MAX = 1_000_000  # if the worker is down for long, Redis keeps about this many clicks, then drops the oldest
-BATCH = 500  # clicks saved per Postgres statement
-STUCK_MS = 30_000  # clicks a worker read but never finished are taken over by a worker after 30 seconds
-
+EVENT_TYPE = "click.recorded"
 DEVICES = ("iOS", "Android", "Windows", "macOS", "Linux", "Other")
 COUNTS = {"lost": 0}  # clicks this API process couldn't save, since it started (shown on /health)
+# Clicks Kafka couldn't take yet, oldest first (this API process only; FR-MQ4). Bounded: see keep().
+BUFFER: deque[Event] = deque()
 
 
 @dataclass(frozen=True)
@@ -163,18 +169,16 @@ def ip_hash(address: str) -> str:
     return hmac.new(config.JWT_SECRET.encode(), f"click-ip:{address}".encode(), hashlib.sha256).hexdigest()[:32]
 
 
-# ---------- Saving: straight away, or through the queue ----------
+# ---------- Saving: straight away (postgres mode), or through Kafka (redis mode) ----------
 
 
 async def record(visit: Visit) -> None:
     """Saves the click the REDIRECT_MODE way. Never raises: the visitor gets their 302 whatever happens here."""
     if config.REDIRECT_MODE == "redis":
-        try:
-            async with asyncio.timeout(config.REDIS_TIMEOUT_MS / 1000):
-                await queue(visit)
-            return
-        except Exception as exc:  # Redis down or slow: save it the Module 2 way instead
-            log.warning("Click queue unavailable (%r): saving link %s's click straight to Postgres", exc, visit.link_id)
+        event = to_event(visit)
+        if not await send(event):
+            keep(event)
+        return
     try:
         await save_now(visit)
     except Exception as exc:
@@ -189,61 +193,165 @@ async def save_now(visit: Visit) -> None:
         await connection.execute(insert(Click).values(**asdict(visit)))
 
 
-async def queue(visit: Visit) -> None:
-    fields = {"link": visit.link_id, "company": visit.company_id, "at": visit.at.isoformat(), "ref": visit.referrer,
-              "dev": visit.device, "country": visit.country or "", "ip": visit.ip_hash, "bot": int(visit.is_bot)}
-    await redis().xadd(QUEUE, fields, maxlen=QUEUE_MAX, approximate=True)
+def to_event(visit: Visit) -> Event:
+    """The click as a "click.recorded" event: the envelope carries the company and the time, the payload the rest.
+    Never the visitor's address: only its hash."""
+    event = new_event(EVENT_TYPE, visit.company_id, {
+        "link_id": visit.link_id, "referrer": visit.referrer, "device": visit.device,
+        "country": visit.country, "ip_hash": visit.ip_hash, "is_bot": visit.is_bot,
+    })
+    return event.model_copy(update={"occurred_at": visit.at})
 
 
-async def waiting() -> int:
-    """Clicks in the queue not saved yet (for /health)."""
-    return await redis().xlen(QUEUE)
-
-
-# ---------- The worker's side: queue → Postgres ----------
-
-
-async def save_queued() -> int:
-    """Moves queued clicks into Postgres, BATCH at a time, until the queue is empty. Returns how many it saved.
-
-    A batch is acknowledged (and deleted from Redis) only after Postgres has it. If the worker stops before
-    that, the clicks stay "pending" in the group and are taken over after STUCK_MS: saved at least once.
-    Their queue_id is unique in clicks, so a second save of the same click adds nothing: exactly once."""
-    r = redis()
-    await _ensure_group(r)
-    saved = 0
-    # 1. Clicks a worker read but never finished (it crashed, or Postgres was down): take them over.
-    _next, stuck, *_ = await r.xautoclaim(QUEUE, GROUP, CONSUMER, min_idle_time=STUCK_MS, start_id="0-0", count=BATCH)
-    if stuck:
-        saved += await _save_batch(r, stuck)
-    # 2. New clicks.
-    while True:
-        answer = await r.xreadgroup(GROUP, CONSUMER, {QUEUE: ">"}, count=BATCH)
-        entries = answer[0][1] if answer else []
-        if entries:
-            saved += await _save_batch(r, entries)
-        if len(entries) < BATCH:
-            return saved
-
-
-async def _ensure_group(r) -> None:
-    """Creates the consumer group (and the stream) the first time. id "0": read the queue from its start."""
+async def send(event: Event) -> bool:
+    """Sends one click to Kafka and waits for its confirmation (at most KAFKA_SEND_TIMEOUT_MS). True if Kafka has
+    it. False if Kafka is down, slow or was failing a moment ago (then the caller keeps it in the buffer)."""
+    if kafka.is_marked_down():
+        return False
+    producer = await kafka.producer()
+    if producer is None:
+        return False
     try:
-        await r.xgroup_create(QUEUE, GROUP, id="0", mkstream=True)
-    except ResponseError as exc:
-        if "BUSYGROUP" not in str(exc):  # BUSYGROUP: it exists already, which is the usual case
-            raise
+        async with asyncio.timeout(config.KAFKA_SEND_TIMEOUT_MS / 1000):
+            await producer.send_and_wait(kafka.CLICKS.full_name, event.to_bytes(),
+                                         key=str(event.payload["link_id"]).encode())  # one link's clicks stay in order
+        return True
+    except Exception as exc:
+        # A send that timed out may still arrive; sent again from the buffer, it's saved once (event_id).
+        kafka.mark_down()
+        if isinstance(exc, kafka.BROKEN):
+            kafka.replace_producer()  # this producer can never send again (kafka.BROKEN says why)
+        log.warning("Kafka didn't take a click (%s); buffering it", type(exc).__name__)
+        return False
 
 
-async def _save_batch(r, entries: list) -> int:
-    rows, malformed = [], 0
-    for entry_id, fields in entries:
+def keep(event: Event) -> None:
+    """Puts a click in the buffer, or counts it as lost when the buffer is full (FR-MQ4)."""
+    if len(BUFFER) >= config.CLICK_BUFFER_SIZE:
+        COUNTS["lost"] += 1
+        log.error("Click buffer full (%d): click for link %s lost (%d lost since start)",
+                  len(BUFFER), event.payload.get("link_id"), COUNTS["lost"])
+        return
+    BUFFER.append(event)
+
+
+async def flush_buffer() -> int:
+    """Sends buffered clicks to Kafka, oldest first, until the buffer is empty or Kafka fails again. Returns how
+    many it sent. The API runs it every second (main.py); it tries Kafka even while redirects are skipping it."""
+    sent = 0
+    kafka.clear_down()  # the buffer's resend is how we find out Kafka is back
+    while BUFFER:
+        event = BUFFER[0]
+        if not await send(event):
+            break
+        BUFFER.popleft()
+        sent += 1
+    if sent:
+        log.info("Sent %d buffered click(s) to Kafka (%d still buffered)", sent, len(BUFFER))
+    return sent
+
+
+async def keep_flushing(stop: asyncio.Event) -> None:
+    """The API's background task: flush the buffer every second until the API stops."""
+    while not stop.is_set():
         try:
-            rows.append(_row(entry_id, fields))
-        except (KeyError, TypeError, ValueError):  # can't be saved, ever: drop it rather than retry forever
-            malformed += 1
-    if malformed:
-        log.warning("Dropped %d malformed click(s) from the queue", malformed)
+            if BUFFER:
+                await flush_buffer()
+        except Exception:
+            log.exception("Flushing the click buffer failed; trying again in a second")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=1)
+        except TimeoutError:
+            pass
+
+
+async def waiting() -> int | None:
+    """Clicks on Kafka not saved yet: the click writer's lag (for /health). None if Kafka can't be asked."""
+    return await kafka.lag(kafka.click_writer_group(), kafka.CLICKS.full_name)
+
+
+# ---------- The worker's side: Kafka → Postgres ----------
+
+
+class ClickWriter:
+    """Reads clicks from Kafka and saves them in Postgres, a batch at a time (PRD FR-MQ5).
+
+        writer = ClickWriter(); await writer.start()
+        await writer.run_once()        # one batch: read up to 200, INSERT, COMMIT, then commit the offsets
+        await writer.stop()
+
+    The order is what makes it safe. Kafka's committed offset ("how far the group got") moves only after Postgres
+    has committed the batch. If the worker dies in between (kill -9), the next writer starts from the old offset
+    and reads those clicks again; their event_ids are already in clicks, so nothing is added twice (AC15).
+    Several workers can run at once: Kafka gives each one its own partitions (FR-ID3)."""
+
+    def __init__(self) -> None:
+        self.consumer = AIOKafkaConsumer(
+            kafka.CLICKS.full_name,
+            bootstrap_servers=config.KAFKA_BOOTSTRAP_SERVERS,
+            group_id=kafka.click_writer_group(),
+            client_id="snip-click-writer",
+            enable_auto_commit=False,  # we commit, after Postgres does
+            auto_offset_reset="earliest",  # a brand-new group starts at the oldest click, not the newest
+            max_poll_records=config.CLICK_BATCH,
+        )
+
+    async def start(self) -> None:
+        await asyncio.wait_for(self.consumer.start(), timeout=config.BROKER_TIMEOUT_SECONDS)
+
+    async def stop(self) -> None:
+        await self.consumer.stop()
+
+    async def run_once(self, wait_ms: int = 1000) -> int:
+        """Reads one batch (waiting up to wait_ms for clicks), saves it, commits its offsets. Returns how many
+        messages it handled. If saving fails (Postgres down), goes back to the last committed offsets, so the
+        same clicks are read again next time, and raises."""
+        batches = await self.consumer.getmany(timeout_ms=wait_ms, max_records=config.CLICK_BATCH)
+        records = [record for batch in batches.values() for record in batch]
+        if not records:
+            return 0
+        try:
+            await save_events(records)
+        except Exception:
+            for partition in batches:
+                await self.consumer.seek_to_committed(partition)
+            raise
+        await self.consumer.commit()  # only now: Postgres has the batch
+        return len(records)
+
+    async def caught_up(self) -> bool:
+        """True when this writer has read everything in its partitions (for tests and drills)."""
+        partitions = list(self.consumer.assignment())
+        if not partitions:
+            return False
+        ends = await self.consumer.end_offsets(partitions)
+        for tp in partitions:
+            if await self.consumer.position(tp) < ends[tp]:
+                return False
+        return True
+
+    async def drain(self, wait_ms: int = 200) -> int:
+        """Runs batches until caught up; returns how many messages it handled (for tests and drills)."""
+        handled = 0
+        while True:
+            count = await self.run_once(wait_ms)
+            handled += count
+            if count == 0 and await self.caught_up():
+                return handled
+
+
+async def save_events(records: list) -> int:
+    """Saves a batch of Kafka records as click rows: one INSERT per company, as "system" inside it. Returns how
+    many rows were added. Messages that can never be saved (not a click event, bad fields) are logged and skipped,
+    so one broken message can't block the topic."""
+    rows, broken = [], 0
+    for record in records:
+        try:
+            rows.append(_row(Event.from_bytes(record.value)))
+        except (BadEvent, KeyError, TypeError, ValueError):
+            broken += 1
+    if broken:
+        log.warning("Skipped %d click message(s) that can't be saved", broken)
 
     by_company: dict[int, list[dict]] = {}
     for row in rows:
@@ -253,25 +361,19 @@ async def _save_batch(r, entries: list) -> int:
         try:
             saved += await _insert(company_id, company_rows)
         except (IntegrityError, DataError):
-            # Postgres refused a row (Postgres being DOWN raises something else, and the batch is tried again
-            # later). Save the clicks one by one and drop only the refused one, so it can't block the queue.
+            # Postgres refused a row (Postgres being DOWN raises something else, and the batch is read again
+            # later). Save the clicks one by one and drop only the refused one, so it can't block the topic.
             for row in company_rows:
                 try:
                     saved += await _insert(company_id, [row])
                 except (IntegrityError, DataError) as exc:
-                    log.error("Dropped click %s from the queue: Postgres refused it (%r)", row["queue_id"], exc)
-
-    ids = [entry_id for entry_id, _ in entries]
-    async with r.pipeline(transaction=True) as pipe:  # saved: done with them
-        pipe.xack(QUEUE, GROUP, *ids)
-        pipe.xdel(QUEUE, *ids)
-        await pipe.execute()
+                    log.error("Dropped click %s: Postgres refused it (%r)", row["event_id"], exc)
     return saved
 
 
 async def _insert(company_id: int, rows: list[dict]) -> int:
     """One INSERT for some clicks of one company, as "system" inside it. Skips clicks whose link was erased
-    since they were queued (nowhere to put them) and clicks saved before (the same queue_id)."""
+    since they were sent (nowhere to put them) and clicks saved before (the same event_id)."""
     async with database.engine.begin() as connection:
         await apply_context(connection, company_id, None, SYSTEM)
         wanted = list({row["link_id"] for row in rows})
@@ -280,24 +382,27 @@ async def _insert(company_id: int, rows: list[dict]) -> int:
         if not rows:
             return 0
         statement = pg_insert(Click).values(rows).on_conflict_do_nothing(
-            index_elements=["queue_id"], index_where=Click.queue_id.is_not(None)
+            index_elements=["event_id"], index_where=Click.event_id.is_not(None)
         )
         return (await connection.execute(statement)).rowcount
 
 
-def _row(entry_id: str, fields: dict) -> dict:
-    """A queue entry as a clicks row, checked so the INSERT can't fail on it."""
-    ip, country = fields["ip"], fields.get("country") or None
+def _row(event: Event) -> dict:
+    """A click.recorded event as a clicks row, checked so the INSERT can't fail on it."""
+    if event.type != EVENT_TYPE:
+        raise ValueError(f"not a click: {event.type}")
+    data = event.payload
+    ip, country = data["ip_hash"], data.get("country") or None
     if not re.fullmatch(r"[0-9a-f]{32}", ip) or (country is not None and not re.fullmatch(r"[A-Z]{2}", country)):
         raise ValueError("bad ip hash or country")
     return {
-        "company_id": int(fields["company"]),
-        "link_id": int(fields["link"]),
-        "at": datetime.fromisoformat(fields["at"]),
-        "referrer": (fields["ref"] or "direct")[:100],
-        "device": fields["dev"] if fields["dev"] in DEVICES else "Other",
+        "company_id": event.company_id,
+        "link_id": int(data["link_id"]),
+        "at": event.occurred_at,
+        "referrer": (data.get("referrer") or "direct")[:100],
+        "device": data.get("device") if data.get("device") in DEVICES else "Other",
         "country": country,
         "ip_hash": ip,
-        "is_bot": fields["bot"] == "1",
-        "queue_id": entry_id,
+        "is_bot": bool(data.get("is_bot")),
+        "event_id": event.event_id,
     }

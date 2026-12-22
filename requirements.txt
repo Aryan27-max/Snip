@@ -12,3 +12,7 @@ aiosmtplib>=3.0
 httpx>=0.27
 redis>=6.0
 segno>=1.6  # QR codes (Phase 11), pure Python
+aio-pika>=10.2  # RabbitMQ (Phase 15): emails, notifications, audit, reports, delayed jobs
+aiokafka>=0.15  # Kafka (Phase 15): the click stream
+python-ulid>=4.2  # event ids (ULIDs) in every message's envelope
+reportlab>=5.1  # PDF reports (Phase 21): charts and tables; brings Pillow

@@ -27,6 +27,7 @@ import config
 from database.models import MagicLink, User
 from database.tenant import person_by
 from middleware.errors import AppError
+from services.delayed import remind_invite_ending
 
 Purpose = Literal["invite", "reset"]
 LinkState = Literal["valid", "used", "revoked", "expired"]
@@ -106,11 +107,16 @@ async def create_link(
     lifetime = timedelta(hours=hours or config.INVITE_LINK_HOURS) if purpose == "invite" else timedelta(minutes=config.RESET_LINK_MINUTES)
     token = secrets.token_urlsafe(32)
     now = _now()
-    db.add(MagicLink(
+    link = MagicLink(
         user_id=user.id, purpose=purpose, token_hash=_hash(token), created_at=now, expires_at=now + lifetime,
         sent_by=sent_by.id if sent_by else None, note=note or None, resends=resends, resends_since=resends_since,
-    ))
+    )
+    db.add(link)
     await db.flush()
+    if purpose == "invite":
+        # FR-DJ3: a reminder for the Admin 6 hours before it ends, saved in the outbox with the invite (both
+        # commit, or neither). If the invite is resent, revoked or accepted, the reminder finds that and does nothing.
+        await remind_invite_ending(db, link, user.company_id, user.full_name)
     return token
 
 

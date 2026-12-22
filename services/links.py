@@ -33,13 +33,13 @@ TAG_SHAPE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
 RESERVED = frozenset({
     # The API's own paths (main.py's routers, plus FastAPI's docs)
     "auth", "users", "invites", "companies", "workspaces", "links", "cloud", "oauth", "rbac", "health",
-    "docs", "redoc", "openapi.json", "well-known",
+    "notifications", "reports", "docs", "redoc", "openapi.json", "well-known",
     # Words people would expect to be pages, or that look official
     "admin", "api", "app", "login", "logout", "signin", "signup", "register", "account", "accounts", "settings",
     "home", "dashboard", "help", "support", "about", "contact", "terms", "privacy", "security", "status",
     "trash", "shared", "share", "stats", "preview", "qr", "new", "edit", "static", "assets", "public",
     "favicon", "robots", "sitemap", "www", "mail", "email", "snip", "password", "reset", "verify",
-    "billing", "null", "undefined",
+    "billing", "null", "undefined", "notification", "notices", "audit",
 })
 
 
@@ -111,3 +111,8 @@ def clean_title(title: str | None) -> str | None:
 
 def short_url(code: str) -> str:
     return f"{config.SHORT_LINK_BASE_URL}/{code}"
+
+
+def link_label(code: str, title: str | None) -> str:
+    """How a notice names a link: "Diwali sale (/diwali2026)", or "/diwali2026" without a title."""
+    return f"{title} (/{code})" if title else f"/{code}"

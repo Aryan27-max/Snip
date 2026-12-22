@@ -17,6 +17,7 @@ from enum import StrEnum
 
 from fastapi import Depends
 
+import config
 from database.models import User
 from middleware.auth import get_current_user
 from middleware.errors import AppError
@@ -49,6 +50,10 @@ class Action(StrEnum):
     RESTORE_ANY_LINK = "restore_any_link"  # from Trash
     RESTORE_OWN_LINK = "restore_own_link"
     SEE_STATS = "see_stats"  # click stats and CSV export
+    # Reports (Phase 21)
+    MAKE_REPORTS = "make_reports"  # PDF / CSV reports built in the background, of what they can see
+    # System health (Phase 22): admins, and only those of the company that runs Snip (services/system_health.py)
+    SEE_SYSTEM_HEALTH = "see_system_health"
 
 
 MATRIX: dict[Action, frozenset[str]] = {
@@ -67,6 +72,8 @@ MATRIX: dict[Action, frozenset[str]] = {
     Action.RESTORE_ANY_LINK: frozenset({COORDINATOR}),
     Action.RESTORE_OWN_LINK: frozenset({COORDINATOR, MEMBER}),
     Action.SEE_STATS: frozenset({COORDINATOR, MEMBER, VIEWER}),
+    Action.MAKE_REPORTS: frozenset({COORDINATOR, MEMBER, VIEWER}),
+    Action.SEE_SYSTEM_HEALTH: frozenset({ADMIN}),
 }
 assert set(MATRIX) == set(Action), "every action needs a row in MATRIX"
 
@@ -74,6 +81,12 @@ assert set(MATRIX) == set(Action), "every action needs a row in MATRIX"
 def can(user: User, action: Action) -> bool:
     """True if the user's role may do this action. Unknown roles may do nothing."""
     return user.role.name in MATRIX[action]
+
+
+def sees_system_health(user: User) -> bool:
+    """System health (Phase 22) shows every company's traffic together: only the admins of the company that runs
+    Snip see it, the one whose domain is OPS_COMPANY_DOMAIN. Not set: nobody."""
+    return bool(config.OPS_COMPANY_DOMAIN) and can(user, Action.SEE_SYSTEM_HEALTH) and user.company.domain == config.OPS_COMPANY_DOMAIN
 
 
 def require(action: Action):

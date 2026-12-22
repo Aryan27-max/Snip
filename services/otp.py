@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import config
 from database.models import LoginOtp, User
 from middleware.errors import AppError
+from services.email_worker import code_email_failed
 
 PURPOSES = ("signup", "signin", "second_step", "google_step", "reset")
 
@@ -93,6 +94,8 @@ async def use_otp(db: AsyncSession, user: User | None, purpose: str, code: str) 
             await db.commit()
             raise AppError(429, "CODE_LOCKED", "Too many wrong codes. Ask for a new one.")
         await db.commit()
+        if await code_email_failed(db, user.id, otp.created_at):  # the code never reached them (FR-EM6)
+            raise AppError(400, "CODE_NOT_DELIVERED", "We couldn't email you the code. Ask for a new one.")
         raise wrong_code()
 
     await db.delete(otp)  # correct: use it up

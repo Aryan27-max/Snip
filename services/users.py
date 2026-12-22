@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database.models import Company, Role, User
 from database.tenant import find_owner, person_by
 from middleware.errors import AppError
+from middleware.permissions import sees_system_health
 from services.public_domains import email_domain
 
 
@@ -19,6 +20,7 @@ def user_info(user: User) -> dict:
         "company": user.company.name,
         "tenant_id": str(user.company.tenant_id),
         "is_active": user.is_active,
+        "system_health": sees_system_health(user),  # may see System health (Phase 22): the admin menu shows it then
     }
 
 
