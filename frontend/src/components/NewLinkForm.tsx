@@ -2,10 +2,11 @@
 
 // "Create link" (PRD FR-L1, FR-L2): destination, optional custom alias, title, tags, workspace.
 //   GET  /links/alias-check?alias=&workspace_id=   is the alias free and allowed? (asked as you type)
-//   POST /links                                     make it
+//   POST /links                                     make it, with an Idempotency-Key (PRD FR-ID2): pressing
+//                                                   Create twice, or again after a timeout, makes ONE link
 // Coordinators may use aliases of 3 characters or fewer in workspaces they coordinate; members need 4+.
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError } from "@/lib/api";
 import { aliasProblem, ALIAS_MAX, destinationProblem, parseTags, TITLE_MAX, type LinkDetail } from "@/lib/links";
 import type { WorkspaceSummary } from "@/lib/workspaces";
@@ -32,6 +33,9 @@ export function NewLinkForm({
   const [answer, setAnswer] = useState<{ key: string; result: AliasCheck } | null>(null); // the server's latest answer
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // The Idempotency-Key for what's in the form now: the same request sent again keeps its key (the server then
+  // returns the link it already made); a changed form, or a new link after a success, gets a new key.
+  const attempt = useRef<{ body: string; key: string } | null>(null);
 
   // Where the link goes: this form's choice, else the workspace picked on the page, else the first one.
   const has = (id: number | null) => id !== null && workspaces.some((w) => w.id === id);
@@ -61,12 +65,17 @@ export function NewLinkForm({
     if (!target) return;
     setSaving(true);
     setError(null);
+    const body = { workspace_id: target, destination, alias: alias.trim() || null, title, tags: parseTags(tags) };
+    const sent = JSON.stringify(body);
+    if (attempt.current?.body !== sent) attempt.current = { body: sent, key: crypto.randomUUID() };
     try {
       const link = await api<LinkDetail>("/links", {
         method: "POST",
         auth: true,
-        body: { workspace_id: target, destination, alias: alias.trim() || null, title, tags: parseTags(tags) },
+        body,
+        headers: { "Idempotency-Key": attempt.current.key },
       });
+      attempt.current = null; // done: the next link gets a new key
       setDestination("");
       setAlias("");
       setTitle("");

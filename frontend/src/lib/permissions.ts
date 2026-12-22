@@ -28,6 +28,8 @@ export const MATRIX = {
   restore_any_link: ["coordinator"],
   restore_own_link: ["coordinator", "member"],
   see_stats: ["coordinator", "member", "viewer"],
+  make_reports: ["coordinator", "member", "viewer"],
+  see_system_health: ["admin"], // and only the company that runs Snip: the session's user.system_health says so
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Action = keyof typeof MATRIX;

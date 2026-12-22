@@ -20,6 +20,7 @@ export type User = {
   company: string;
   tenant_id: string;
   is_active: boolean;
+  system_health?: boolean; // may see System health (Phase 22): admins of the company that runs Snip
 };
 
 // How they proved who they are (sessions.signed_in_with on the backend).

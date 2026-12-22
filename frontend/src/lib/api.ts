@@ -20,16 +20,17 @@ export class ApiError extends Error {
 }
 
 type Options = {
-  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
   auth?: boolean; // a signed-in call: if the backend says the session has ended, forget it here too
+  headers?: Record<string, string>; // extra headers, e.g. Idempotency-Key
 };
 
 // Errors that mean "your session is no good any more".
 const SESSION_ERRORS = ["SESSION_MISSING", "SESSION_ENDED", "ACCOUNT_NOT_ACTIVE"];
 
-export async function api<T>(path: string, { method = "GET", body, auth = false }: Options = {}): Promise<T> {
-  const headers: Record<string, string> = {};
+export async function api<T>(path: string, { method = "GET", body, auth = false, headers: extra = {} }: Options = {}): Promise<T> {
+  const headers: Record<string, string> = { ...extra };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET") headers["X-CSRF-Token"] = csrfToken();
 

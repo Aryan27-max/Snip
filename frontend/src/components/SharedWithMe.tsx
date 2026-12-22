@@ -2,17 +2,18 @@
 
 // "Shared with me" (PRD FR-S5): single links shared with you (Option B), who shared them, when access ends,
 // and their clicks in the last 30 days. Each opens to the link and its stats, read-only.
-//   GET /links/shared       · Export: GET /links/shared.csv
+//   GET /links/shared       · "Export CSV": POST /reports (kind "shared"), made in the background (Phase 21, FR-RP7)
 // An ended share, or a link moved to Trash, drops off this list by itself.
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import { bare, fileUrl, formatCount, type SharedWithMe as Row } from "@/lib/links";
+import { bare, formatCount, type SharedWithMe as Row } from "@/lib/links";
 import { rolesFor } from "@/lib/permissions";
 import { formatDate } from "@/lib/rules";
 import { useSession } from "@/lib/useSession";
 import { AppShell } from "./AppShell";
+import { ExportToReports } from "./ExportToReports";
 import { Alert, Card, PageLoading } from "./ui";
 
 export function SharedWithMe() {
@@ -35,9 +36,7 @@ export function SharedWithMe() {
           <h1 className="text-3xl font-bold">Shared with me</h1>
           <p className="mt-1 text-sm text-muted">Single links people shared with you from workspaces you&apos;re not in.</p>
         </div>
-        <a href={fileUrl("/links/shared.csv")} download className="rounded-lg border border-line bg-white px-3 py-2 text-sm font-semibold hover:bg-gray-50">
-          Export CSV
-        </a>
+        <ExportToReports request={{ kind: "shared", workspace_id: null }} />
       </div>
       <div className="mt-6">
         <Alert tone="info">You see stats for these links only. The rest of their workspace stays private. Access ends on the date shown.</Alert>

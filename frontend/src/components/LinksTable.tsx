@@ -8,19 +8,21 @@
 //   GET    /links?...           the list and the tab counts
 //   DELETE /links/{id}          to Trash     · POST /links/{id}/restore   back
 //   GET    /workspaces          for the workspace filter and the create form
-//   GET    /links/export.csv    the list as a file (same workspace / tab / search / tag / order)
+//   POST   /reports             "Export CSV": the list as a file (same workspace / tab / search / tag / order),
+//                               made in the background and downloaded from Reports (Phase 21, FR-RP7)
 //   GET    /links/alerts        coordinators: links that went over their per-minute limit in the last day
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import { bare, daysLeft, fileUrl, formatCount, type LimitAlert, type LinkDetail, type LinkList, type LinkRow } from "@/lib/links";
+import { bare, daysLeft, formatCount, type LimitAlert, type LinkDetail, type LinkList, type LinkRow } from "@/lib/links";
 import { can, rolesFor } from "@/lib/permissions";
 import { formatDate } from "@/lib/rules";
 import { useSession } from "@/lib/useSession";
 import type { WorkspaceSummary } from "@/lib/workspaces";
 import { AppShell } from "./AppShell";
+import { ExportToReports } from "./ExportToReports";
 import { NewLinkForm } from "./NewLinkForm";
 import { Alert, Button, Card, PageLoading } from "./ui";
 
@@ -227,14 +229,10 @@ export function LinksTable({ trash = false }: { trash?: boolean }) {
             <option value="title">Title A–Z</option>
           </select>
         )}
-        {can(session.user.role, "see_stats") && (
-          <a
-            href={fileUrl("/links/export.csv", { view: trash ? "trash" : tab, sort, workspace_id: workspaceId, q: q.trim(), tag })}
-            download
-            className="rounded-lg border border-line bg-white px-3 py-2 text-sm font-semibold hover:bg-gray-50"
-          >
-            Export CSV
-          </a>
+        {can(session.user.role, "make_reports") && (
+          <ExportToReports
+            request={{ kind: "links", workspace_id: workspaceId, filters: { view: trash ? "trash" : tab, q: q.trim(), tag, sort } }}
+          />
         )}
       </div>
 

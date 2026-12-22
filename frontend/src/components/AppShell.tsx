@@ -4,20 +4,29 @@
 //   variant "admin"  → the admin console (design pages 3–6)
 //   variant "member" → the app everyone uses (design page 10)
 //   variant "cloud"  → Snip Cloud: apps that use "Login with Snip" (admins and coordinators)
+// "Notifications" shows how many are unread: asked once when the page opens (GET /notifications?limit=1),
+// and updated by the Notifications page itself. Nothing is pushed live (PRD FR-N5).
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { onUnread, unreadCount } from "@/lib/notifications";
 import { clearSession, type Session } from "@/lib/session";
 import { can } from "@/lib/permissions";
 import { useCountdown } from "@/lib/useSession";
 import { CloudLogo, Logo } from "./ui";
 
+const NOTIFICATIONS = { href: "/notifications", label: "Notifications" };
+
 const ADMIN_NAV = [
   { href: "/admin/users", label: "Users" },
   { href: "/admin/users/new", label: "Invite user" },
   { href: "/admin/company", label: "Company" },
+  { href: "/admin/emails", label: "Email log" },
+  { href: "/admin/audit", label: "Audit log" },
+  { href: "/admin/system", label: "System health" }, // only for the company that runs Snip (user.system_health)
+  NOTIFICATIONS,
   { href: "/cloud", label: "Snip Cloud →" },
   { href: "/home", label: "Open the app →" },
 ];
@@ -36,18 +45,34 @@ export function AppShell({ session, variant, children }: { session: Session; var
   const router = useRouter();
   const timeLeft = useCountdown(session.expiresAt);
   const { user } = session;
+  const [unread, setUnread] = useState(0);
+
+  useEffect(() => {
+    if (variant === "cloud") return; // Snip Cloud's sidebar has no Notifications
+    let cancelled = false;
+    unreadCount()
+      .then((count) => !cancelled && setUnread(count))
+      .catch(() => undefined); // a badge is never worth an error message
+    const stop = onUnread(setUnread);
+    return () => {
+      cancelled = true;
+      stop();
+    };
+  }, [variant]);
 
   const nav =
     variant === "admin"
-      ? ADMIN_NAV
+      ? ADMIN_NAV.filter((item) => item.href !== "/admin/system" || user.system_health)
       : variant === "cloud"
         ? CLOUD_NAV
         : [
             HOME,
+            NOTIFICATIONS,
             ...(can(user.role, "see_workspaces") ? [{ href: "/workspaces", label: "Workspaces" }] : []),
             ...(can(user.role, "see_links") ? [{ href: "/links", label: "Links" }] : []),
             ...(user.role === "viewer" ? [{ href: "/shared", label: "Shared with me" }] : []), // only Viewers get single-link shares
             ...(can(user.role, "create_link") ? [{ href: "/trash", label: "Trash" }] : []),
+            ...(can(user.role, "make_reports") ? [{ href: "/reports", label: "Reports" }] : []), // Phase 21
             ACCOUNT,
             ...(can(user.role, "use_snip_cloud") ? [{ href: "/cloud", label: "Snip Cloud →" }] : []),
             ...(can(user.role, "manage_users") ? [{ href: "/admin/users", label: "Admin console →" }] : []),
@@ -82,9 +107,14 @@ export function AppShell({ session, variant, children }: { session: Session; var
               <Link
                 key={item.href}
                 href={item.href}
-                className={`block rounded-lg px-3 py-2 text-sm ${active ? "bg-brand font-semibold" : "text-slate-300 hover:bg-navy-soft"}`}
+                className={`flex items-center justify-between rounded-lg px-3 py-2 text-sm ${active ? "bg-brand font-semibold" : "text-slate-300 hover:bg-navy-soft"}`}
               >
                 {item.label}
+                {item.href === NOTIFICATIONS.href && unread > 0 && (
+                  <span className="rounded-full bg-white px-1.5 text-[11px] font-bold text-navy" aria-label={`${unread} unread`}>
+                    {unread > 99 ? "99+" : unread}
+                  </span>
+                )}
               </Link>
             );
           })}
