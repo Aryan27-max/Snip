@@ -1,8 +1,9 @@
 """Phase 9: the public redirect GET /<code> (PRD v1.1 section 9: FR-R1–R7, FR-RL1–RL4, AC8–AC11).
 
 Tests that depend on REDIRECT_MODE take the `mode` fixture and run twice: once with Postgres only (Module 2:
-lookup and click INSERT in the request) and once with Redis (cached lookups, clicks queued for the worker).
-In redis mode, drain() does the worker's job, so the click counts can be checked.
+lookup and click INSERT in the request) and once with Redis (cached lookups, clicks sent to Kafka for the worker).
+In redis mode, drain() does the worker's job (buffer → Kafka → click writer → Postgres), so the counts can be
+checked. Kafka's own behaviour (AC14–AC16) is in test_click_stream.py.
 
 The world below (on top of the seeded companies and people in helpers.py):
     Snip Test Co · workspace 1 "Diwali Campaign": Meera coordinator, Dev member
@@ -20,7 +21,7 @@ import pytest
 import config
 from database.redis import close_redis, redis
 from database.tenant import SYSTEM
-from helpers import api, as_app, one, signed_in, sql
+from helpers import api, as_app, drain_clicks, one, signed_in, skip_old_clicks, sql
 from main import app
 from routes.redirects import CODE_SHAPE
 from services import clicks, rate_limit, redirects
@@ -44,7 +45,15 @@ SLACK_PREVIEW = "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)"
 @pytest.fixture(params=["redis", "postgres"])
 def mode(request, monkeypatch):
     monkeypatch.setattr(config, "REDIRECT_MODE", request.param)
+    if request.param == "redis":
+        skip_old_clicks()  # the writer starts at the end of the test topic: only this test's clicks
     return request.param
+
+
+@pytest.fixture
+def redis_mode(monkeypatch):
+    monkeypatch.setattr(config, "REDIRECT_MODE", "redis")
+    skip_old_clicks()
 
 
 @pytest.fixture(autouse=True)
@@ -69,14 +78,8 @@ def visit(path: str, browser=None, **headers):
 
 
 def drain() -> int:
-    """The worker's job: move queued clicks into Postgres. Returns how many it saved."""
-    async def run():
-        try:
-            return await clicks.save_queued()
-        finally:
-            await close_redis()
-
-    return asyncio.run(run())
+    """The worker's job: buffered clicks → Kafka → Postgres. Returns how many click messages it handled."""
+    return drain_clicks()
 
 
 def in_redis(work):
@@ -144,8 +147,8 @@ def test_a_link_in_trash_is_410_until_restored_and_after_30_days_it_is_gone(mode
     assert visit("/diwali-mix").headers["location"] == SPOTIFY  # AC11: redirects again
 
     assert meera.delete("/links/1").status_code == 200
-    sql("UPDATE links SET deleted_at = now() - interval '31 days' WHERE id = 1")
-    assert in_redis(remove_expired)["erased_links"] == 1  # the clean-up job erases it …
+    sql("UPDATE links SET deleted_at = now() - interval '32 days' WHERE id = 1")
+    assert in_redis(remove_expired)["erased_links"] == 1  # the clean-up job's safety net erases it …
     assert visit("/diwali-mix").status_code == 404  # … and the cache forgets it: gone
 
 
@@ -170,8 +173,8 @@ def test_every_302_has_exactly_one_click_row(mode):
     for _ in range(20):
         assert visit("/diwali-mix").status_code == 302
     if mode == "redis":
-        assert one("SELECT count(*) FROM clicks") == 0  # queued, not saved yet …
-        assert drain() == 20  # … until the worker runs
+        assert one("SELECT count(*) FROM clicks") == 0  # sent, not saved yet …
+        assert drain() == 20  # … until the click writer runs
         assert drain() == 0
     assert one("SELECT count(*) FROM clicks WHERE link_id = 1 AND NOT is_bot") == 20
 
@@ -181,9 +184,9 @@ def test_a_click_holds_where_from_and_what_device_and_never_the_ip(mode):
     visit("/diwali-mix", **{"User-Agent": ANDROID_CHROME, "Referer": "https://www.google.co.in/"})
     visit("/diwali-mix", **{"User-Agent": WINDOWS_CHROME})
     visit("/diwali-mix", **{"User-Agent": MAC_SAFARI, "Referer": "https://news.ycombinator.com/item?id=1"})
-    if mode == "redis":  # the queue holds the hash too, never the address
-        entries = in_redis(lambda: redis().xrange(clicks.QUEUE))
-        assert all("testclient" not in str(fields) for _, fields in entries)
+    if mode == "redis":  # the Kafka message holds the hash too, never the address
+        assert len(clicks.BUFFER) == 4
+        assert all("testclient" not in event.to_bytes().decode() for event in clicks.BUFFER)
     assert saved_clicks(mode) == 4
     rows = sql("SELECT referrer, device, ip_hash, is_bot, country FROM clicks ORDER BY id")
     assert [(r.referrer, r.device) for r in rows] == [
@@ -206,9 +209,8 @@ def test_a_click_that_cant_be_saved_still_redirects_and_is_counted_as_lost(mode,
     async def broken(visit):
         raise ConnectionError("postgres said no")
 
-    monkeypatch.setattr(clicks, "save_now", broken)
-    monkeypatch.setattr(clicks, "queue", broken)  # redis mode: the queue is down too, so it tries Postgres
-    monkeypatch.setitem(clicks.COUNTS, "lost", 0)
+    monkeypatch.setattr(clicks, "save_now", broken)  # postgres mode: the INSERT fails
+    monkeypatch.setattr(config, "CLICK_BUFFER_SIZE", 0)  # redis mode: Kafka is down and the buffer is full
     response = visit("/diwali-mix")
     assert response.status_code == 302 and response.headers["location"] == SPOTIFY  # FR-R6
     assert api().get("/health").json()["clicks_lost"] == 1
@@ -247,8 +249,7 @@ def test_a_slow_lookup_cant_put_an_old_destination_back_after_an_edit(monkeypatc
 
 
 @pytest.mark.parametrize("trouble", ["down", "slow"])
-def test_when_redis_fails_the_redirect_uses_postgres(monkeypatch, trouble):
-    monkeypatch.setattr(config, "REDIRECT_MODE", "redis")
+def test_when_redis_fails_the_lookup_uses_postgres_and_the_click_still_goes_to_kafka(redis_mode, monkeypatch, trouble):
     monkeypatch.setattr(config, "REDIS_TIMEOUT_MS", 100)
 
     class Broken:
@@ -261,86 +262,33 @@ def test_when_redis_fails_the_redirect_uses_postgres(monkeypatch, trouble):
             return fail
 
     monkeypatch.setattr(redirects, "redis", lambda: Broken())
-    monkeypatch.setattr(clicks, "redis", lambda: Broken())
     response = visit("/diwali-mix")
     assert response.status_code == 302 and response.headers["location"] == SPOTIFY
-    assert one("SELECT count(*) FROM clicks") == 1  # saved straight to Postgres instead
+    assert one("SELECT count(*) FROM clicks") == 0  # clicks don't need Redis any more: on their way through Kafka
+    assert drain() == 1 and one("SELECT count(*) FROM clicks") == 1
 
 
-def test_postgres_mode_uses_no_redis_for_the_lookup_or_the_click(monkeypatch):
+def test_postgres_mode_uses_no_redis_or_kafka_for_the_lookup_or_the_click(monkeypatch):
     monkeypatch.setattr(config, "REDIRECT_MODE", "postgres")
 
     def no_redis():
         raise AssertionError("postgres mode must not touch Redis here")
 
+    async def no_kafka(event):
+        raise AssertionError("postgres mode must not send clicks to Kafka")
+
     monkeypatch.setattr(redirects, "redis", no_redis)
-    monkeypatch.setattr(clicks, "redis", no_redis)
+    monkeypatch.setattr(clicks, "send", no_kafka)
     assert visit("/diwali-mix").headers["location"] == SPOTIFY
     assert one("SELECT count(*) FROM clicks") == 1
 
 
-def test_a_click_is_saved_once_even_if_the_worker_saves_it_twice(monkeypatch):
-    monkeypatch.setattr(config, "REDIRECT_MODE", "redis")
-    for _ in range(5):
-        visit("/diwali-mix")
-
-    async def save_the_same_batch_twice():
-        r = redis()
-        await clicks._ensure_group(r)
-        entries = (await r.xreadgroup(clicks.GROUP, "worker-a", {clicks.QUEUE: ">"}, count=100))[0][1]
-        return await clicks._save_batch(r, entries), await clicks._save_batch(r, entries)  # a retry after a crash
-
-    assert in_redis(save_the_same_batch_twice) == (5, 0)
-    assert one("SELECT count(*) FROM clicks") == 5
-
-
-def test_clicks_a_stopped_worker_left_unfinished_are_taken_over(monkeypatch):
-    monkeypatch.setattr(config, "REDIRECT_MODE", "redis")
-    monkeypatch.setattr(clicks, "STUCK_MS", 0)  # don't wait the usual 30 seconds
-    for _ in range(3):
-        visit("/diwali-mix")
-
-    async def read_and_die():  # a worker reads the clicks, then stops before saving them
-        r = redis()
-        await clicks._ensure_group(r)
-        await r.xreadgroup(clicks.GROUP, "worker-that-died", {clicks.QUEUE: ">"}, count=100)
-
-    in_redis(read_and_die)
-    assert drain() == 3  # another worker takes them over
-    assert one("SELECT count(*) FROM clicks") == 3
-    assert in_redis(clicks.waiting) == 0
-
-
-def test_one_click_postgres_refuses_is_dropped_and_the_rest_are_saved(monkeypatch):
-    monkeypatch.setattr(config, "REDIRECT_MODE", "redis")
-    visit("/dw", **{"Referer": "https://good.example/"})
-    visit("/dw", **{"Referer": "https://poison.example/"})
-    visit("/dw", **{"Referer": "https://fine.example/"})
-    sql("ALTER TABLE clicks ADD CONSTRAINT test_poison CHECK (referrer <> 'poison.example')")  # as if a bug
-    try:
-        assert drain() == 2  # the batch failed, so they were saved one by one, without the refused one
-    finally:
-        sql("ALTER TABLE clicks DROP CONSTRAINT test_poison")
-    assert [r[0] for r in sql("SELECT referrer FROM clicks ORDER BY id")] == ["good.example", "fine.example"]
-    assert in_redis(clicks.waiting) == 0  # nothing stuck behind it
-
-
-def test_health_shows_the_clicks_waiting_in_the_queue(monkeypatch):
-    monkeypatch.setattr(config, "REDIRECT_MODE", "redis")
-    for _ in range(3):
-        visit("/dw")
-    health = api().get("/health").json()
-    assert (health["redirects"], health["click_queue"]) == ("redis", 3)
-    drain()
-    assert api().get("/health").json()["click_queue"] == 0
-
-
-def test_a_click_for_a_link_erased_since_it_was_queued_is_dropped(monkeypatch):
-    monkeypatch.setattr(config, "REDIRECT_MODE", "redis")
+def test_a_click_for_a_link_erased_since_it_was_sent_is_dropped(redis_mode):
     visit("/brass-lamps")
+    visit("/dw")
     sql("DELETE FROM links WHERE id = 3")
-    assert drain() == 0  # nothing to attach it to; the rest of the batch isn't held up
-    assert in_redis(clicks.waiting) == 0
+    assert drain() == 2  # both read; the erased link's click has nowhere to go, the other one is saved
+    assert [r[0] for r in sql("SELECT link_id FROM clicks")] == [2]
 
 
 # ---------- FR-RL1–RL4, AC10: rate limits ----------

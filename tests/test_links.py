@@ -197,7 +197,9 @@ def test_trash_restore_and_privacy():
     assert restored["deleted_at"] is None and [h["action"] for h in restored["history"]] == ["restored", "trashed", "created"]
 
 
-def test_after_30_days_it_cant_come_back_and_the_job_erases_it():
+def test_after_30_days_it_cant_come_back_and_the_safety_net_erases_it_a_day_later():
+    """Normally its delayed message erases it at 30 days (test_delayed_jobs.py). If that message never went out,
+    the clean-up job erases it TRASH_BACKSTOP_HOURS later."""
     from services.cleanup import remove_expired
 
     old, recent = link(), link()
@@ -205,6 +207,9 @@ def test_after_30_days_it_cant_come_back_and_the_job_erases_it():
         api().delete(f"/links/{item['id']}", headers=as_user(DEV))
     sql("UPDATE links SET deleted_at = now() - make_interval(days => :d) WHERE id = :id", d=config.TRASH_DAYS, id=old["id"])
     assert error(api().post(f"/links/{old['id']}/restore", headers=as_user(DEV))) == (410, "LINK_ERASED")
+    assert asyncio.run(remove_expired())["erased_links"] == 0  # 30 days: the message's job, not the clean-up's
+    sql("UPDATE links SET deleted_at = now() - make_interval(days => :d, hours => :h, mins => 1) WHERE id = :id",
+        d=config.TRASH_DAYS, h=config.TRASH_BACKSTOP_HOURS, id=old["id"])
     assert asyncio.run(remove_expired())["erased_links"] == 1
     assert [r[0] for r in sql("SELECT id FROM links")] == [recent["id"]]
     assert one("SELECT count(*) FROM link_events WHERE link_id = :id", id=old["id"]) == 0  # its history goes with it

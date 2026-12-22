@@ -25,7 +25,8 @@ COMPANY_A, COMPANY_B = 1, 2
 
 TENANT_TABLES = ["users", "sessions", "login_otps", "magic_links", "oauth_clients", "oauth_redirect_uris",
                  "project_members", "oauth_codes", "oauth_consents", "workspaces", "workspace_members", "links", "link_events",
-                 "clicks", "link_shares", "link_alerts"]
+                 "clicks", "link_shares", "link_alerts", "processed_events", "email_log", "idempotency_keys",
+                 "outbox", "notifications", "notification_prefs", "audit_log", "report_schedules", "reports"]
 
 
 def count(table: str, **context) -> int:
@@ -57,6 +58,24 @@ def both_companies_have_rows():
         sql("INSERT INTO link_shares(company_id, link_id, user_id, shared_by, expires_at) "
             "VALUES (:c, :l, :u, :u, now() + interval '30 days')", c=company, l=link, u=user)
         sql("INSERT INTO link_alerts(company_id, link_id, window_start) VALUES (:c, :l, now())", c=company, l=link)
+        sql("INSERT INTO processed_events(consumer, event_id, company_id) VALUES ('test', :e, :c)",
+            e=f"01JFQ3Z8K2V7X9ABCDEFGHJKM{company}", c=company)
+        sql("INSERT INTO email_log(event_id, company_id, user_id, template, recipient, status) VALUES (:e, :c, :u, 'otp', 'x@y.in', 'sent')",
+            e=f"01JFQ3Z8K2V7X9ABCDEFGHJKN{company}", c=company, u=user)
+        sql("INSERT INTO idempotency_keys(user_id, endpoint, key, company_id, request_hash, created_at, expires_at) "
+            "VALUES (:u, 'POST /links', 'k', :c, :h, now(), now() + interval '1 day')", u=user, c=company, h="0" * 64)
+        sql("INSERT INTO outbox(company_id, event_id, type, exchange, routing_key, created_at) "
+            "VALUES (:c, :e, 'link.created', 'snip.events', 'link.created', now())", c=company, e=f"01JFQ3Z8K2V7X9ABCDEFGHJKP{company}")
+        sql("INSERT INTO notifications(company_id, user_id, event_id, type, title) VALUES (:c, :u, :e, 'link.shared', 't')",
+            c=company, u=user, e=f"01JFQ3Z8K2V7X9ABCDEFGHJKQ{company}")
+        sql("INSERT INTO notification_prefs(user_id, event_type, company_id, in_app, email) VALUES (:u, 'link.shared', :c, true, false)",
+            u=user, c=company)
+        sql("INSERT INTO audit_log(company_id, event_id, event, at) VALUES (:c, :e, 'link.created', now())",
+            c=company, e=f"01JFQ3Z8K2V7X9ABCDEFGHJKR{company}")
+        sql("INSERT INTO report_schedules(company_id, user_id, format, time_zone, next_run_at) "
+            "VALUES (:c, :u, 'pdf', 'UTC', now() + interval '1 day')", c=company, u=user)
+        sql("INSERT INTO reports(company_id, requested_by, kind, format, starts_on, ends_on) "
+            "VALUES (:c, :u, 'clicks', 'pdf', current_date, current_date)", c=company, u=user)
 
 
 # ---------- 1. The database by itself ----------

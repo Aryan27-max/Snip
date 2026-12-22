@@ -44,6 +44,12 @@ TEST_REDIS_DB = 15
 _real_redis = os.environ.get("REDIS_URL") or dotenv_values(ROOT / ".env").get("REDIS_URL") or "redis://127.0.0.1:6379/0"
 TEST_REDIS_URL = urlsplit(_real_redis)._replace(path=f"/{TEST_REDIS_DB}").geturl()
 KEY_DIR = tempfile.mkdtemp(prefix="snip-test-keys-")
+REPORTS_DIR = tempfile.mkdtemp(prefix="snip-test-reports-")  # the report files the tests build (Phase 21)
+# Same RabbitMQ server and user as the app, but the vhost "snip_test": the tests' queues never mix with the real
+# ones (made with the snip user, see docs/run.md). Kafka: same broker, every topic name starts with "snip-test-".
+_real_rabbit = os.environ.get("RABBITMQ_URL") or _env.get("RABBITMQ_URL") or "amqp://127.0.0.1:5672/snip"
+TEST_RABBITMQ_URL = urlsplit(_real_rabbit)._replace(path="/snip_test").geturl()
+TEST_KAFKA_PREFIX = "snip-test-"
 
 os.environ.update(
     {
@@ -60,9 +66,16 @@ os.environ.update(
         "GOOGLE_CLIENT_SECRET": "",
         "REDIS_URL": TEST_REDIS_URL,
         "RATE_LIMIT_TIMEOUT_MS": "2000",  # a first connection in a test can be slow; failures are tested on purpose
-        "REDIS_TIMEOUT_MS": "2000",  # the same for the redirect's cache and click queue
+        "REDIS_TIMEOUT_MS": "2000",  # the same for the redirect's cache
+        "KAFKA_SEND_TIMEOUT_MS": "5000",  # a click send in a test may be the loop's first
         "REDIRECT_MODE": "redis",  # the default; test_redirects.py runs every test in both modes
         "SHORT_LINK_BASE_URL": "http://localhost:8000",
+        "RABBITMQ_URL": TEST_RABBITMQ_URL,
+        "KAFKA_BOOTSTRAP_SERVERS": os.environ.get("KAFKA_BOOTSTRAP_SERVERS") or _env.get("KAFKA_BOOTSTRAP_SERVERS") or "127.0.0.1:9092",
+        "KAFKA_TOPIC_PREFIX": TEST_KAFKA_PREFIX,
+        "TRASH_ERASE_SECONDS": "2",  # AC22: "short TTL in test config" (the real one is 30 days)
+        "REPORTS_DIR": REPORTS_DIR,
+        "OPS_COMPANY_DOMAIN": "",  # Phase 22: nobody runs Snip unless a test says so (tests/test_system_health.py)
     }
 )
 
@@ -89,11 +102,30 @@ def _test_redis():
     return client
 
 
+def _brokers_or_exit() -> None:
+    """RabbitMQ and Kafka must be up (Phase 15): the messaging tests use them, and /health reports them."""
+    from services.kafka import kafka_ok
+    from services.rabbit import close_rabbit, rabbit_ok
+
+    async def check():
+        try:
+            return await rabbit_ok(), await kafka_ok()
+        finally:
+            await close_rabbit()
+
+    rabbit, kafka = asyncio.run(check())
+    down = [name for name, up in (("rabbitmq", rabbit), ("kafka", kafka)) if not up]
+    if down:
+        pytest.exit(f"{' and '.join(down)} not reachable for the tests. Start: brew services start {' '.join(down)} "
+                    f"(RabbitMQ also needs the vhost snip_test: see docs/run.md)", returncode=1)
+
+
 def pytest_sessionstart(session):
     try:
         _test_redis().ping()
     except Exception as exc:
         pytest.exit(f"Redis isn't reachable for the tests ({type(exc).__name__}). Start it: brew services start redis", returncode=1)
+    _brokers_or_exit()
     asyncio.run(_as_admin(f'CREATE DATABASE "{TEST_DB}"'))
     done = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=ROOT, env=os.environ, capture_output=True, text=True)
     if done.returncode != 0:
@@ -111,6 +143,7 @@ def pytest_sessionfinish(session, exitstatus):
     asyncio.run(_as_admin(f'DROP DATABASE IF EXISTS "{TEST_DB}" WITH (FORCE)'))
     asyncio.run(_as_admin(f"DROP ROLE IF EXISTS {TEST_LOGIN}"))
     shutil.rmtree(KEY_DIR, ignore_errors=True)
+    shutil.rmtree(REPORTS_DIR, ignore_errors=True)
 
 
 # ---------- 3. A clean, known world before every test ----------
@@ -121,3 +154,30 @@ def fresh_data():
     helpers.reset_and_seed()
     _test_redis().flushdb()  # empties database 15 only
     yield
+
+
+@pytest.fixture(autouse=True)
+def clicks_go_to_the_buffer(monkeypatch):
+    """Phase 16: in tests the redirect's clicks wait in the API's buffer until drain_clicks() (helpers.py says why)."""
+    import helpers
+    from services import clicks, kafka
+
+    clicks.BUFFER.clear()
+    monkeypatch.setitem(clicks.COUNTS, "lost", 0)
+    monkeypatch.setitem(helpers.KAFKA, "open", False)
+    monkeypatch.setattr(kafka, "producer", helpers.gated_producer)
+    yield
+    clicks.BUFFER.clear()
+
+
+@pytest.fixture(autouse=True)
+def emails_go_to_the_outbox(monkeypatch):
+    """Phase 17: in tests the API's emails wait in helpers.OUTBOX instead of RabbitMQ (helpers.py says why)."""
+    import helpers
+    from services import mailer, rabbit
+
+    helpers.OUTBOX.clear()
+    monkeypatch.setattr(mailer, "_publish", helpers.outbox_publish)
+    monkeypatch.setattr(rabbit, "_down_until", 0.0)
+    yield
+    helpers.OUTBOX.clear()

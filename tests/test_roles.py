@@ -121,7 +121,9 @@ def test_matrix_matches_the_prd_table():
     assert rows[Action.CREATE_LINK] == {"coordinator", "member"}
     assert rows[Action.EDIT_ANY_LINK] == rows[Action.SHORT_ALIAS] == rows[Action.SHARE_ANY_LINK] == {"coordinator"}
     assert rows[Action.SEE_LINKS] == rows[Action.SEE_STATS] == rows[Action.SEE_WORKSPACES] == {"coordinator", "member", "viewer"}
-    read_only = {Action.SEE_LINKS, Action.SEE_STATS, Action.SEE_WORKSPACES}
+    assert rows[Action.MAKE_REPORTS] == {"coordinator", "member", "viewer"}  # "✓ what they can see" (Phase 21)
+    assert rows[Action.SEE_SYSTEM_HEALTH] == {"admin"}  # and only the company that runs Snip (Phase 22)
+    read_only = {Action.SEE_LINKS, Action.SEE_STATS, Action.SEE_WORKSPACES, Action.MAKE_REPORTS}  # a report changes no data
     assert all("viewer" not in roles for action, roles in rows.items() if action not in read_only)
     assert INVITABLE_ROLES == ("coordinator", "member", "viewer")
 
