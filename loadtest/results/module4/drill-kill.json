@@ -1,0 +1,953 @@
+{
+ "drill": "kill",
+ "how": "With no worker running, 400 redirects a second for 40 s pile 16,000 clicks up in Kafka. Then the worker (the click writer) is started and killed with kill -9 while it saves batches of 200, five times, once it has saved 2,000, 4,000 \u2026 clicks; the sixth run is left to finish. Each kill lands after a batch is saved in Postgres and before Kafka is told. At full speed that lasts a fraction of a millisecond, so before each kill the drill waits until Postgres and Kafka agree (after a kill, that's once the next run has read the killed run's batch again), then the lab's switch holds every database reply 250 ms (as over a slow network): the drill sees Postgres ahead of Kafka and kills the worker right then, before it hears back.",
+ "expected": "Unacked batch is redelivered; exactly one row per click.",
+ "rate": 400,
+ "seconds": 40,
+ "started_at": 1797944056.11612,
+ "backlog": 16000,
+ "kills": [
+  {
+   "kill": 1,
+   "t": 44.54,
+   "worker_started_s": 43.25,
+   "joined_after_s": 0.7,
+   "saved": 2400,
+   "acknowledged": 2200,
+   "saved_not_acknowledged": 200,
+   "waiting": 13800,
+   "clean_before": true,
+   "caught": true,
+   "watched_s": 0.16
+  },
+  {
+   "kill": 2,
+   "t": 60.46,
+   "worker_started_s": 46.3,
+   "joined_after_s": 0.1,
+   "saved": 9000,
+   "acknowledged": 8800,
+   "saved_not_acknowledged": 200,
+   "waiting": 7200,
+   "clean_before": true,
+   "caught": true,
+   "watched_s": 0.17
+  },
+  {
+   "kill": 3,
+   "t": 75.83,
+   "worker_started_s": 62.26,
+   "joined_after_s": 0.1,
+   "saved": 11200,
+   "acknowledged": 11000,
+   "saved_not_acknowledged": 200,
+   "waiting": 5000,
+   "clean_before": true,
+   "caught": true,
+   "watched_s": 0.16
+  },
+  {
+   "kill": 4,
+   "t": 91.23,
+   "worker_started_s": 77.64,
+   "joined_after_s": 0.1,
+   "saved": 11400,
+   "acknowledged": 11200,
+   "saved_not_acknowledged": 200,
+   "waiting": 4800,
+   "clean_before": true,
+   "caught": true,
+   "watched_s": 0.47
+  },
+  {
+   "kill": 5,
+   "t": 106.29,
+   "worker_started_s": 93.04,
+   "joined_after_s": 0.1,
+   "saved": 11600,
+   "acknowledged": 11400,
+   "saved_not_acknowledged": 200,
+   "waiting": 4600,
+   "clean_before": true,
+   "caught": true,
+   "watched_s": 0.46
+  }
+ ],
+ "windows": {
+  "all": {
+   "from_s": 0,
+   "to_s": 70,
+   "requests": 16000,
+   "statuses": {
+    "302": 16000
+   },
+   "p50_ms": 4.2,
+   "p95_ms": 6.6,
+   "p99_ms": 11.1,
+   "max_ms": 63.8
+  }
+ },
+ "timeline": [
+  {
+   "second": 0,
+   "requests": 400,
+   "p95": 10.4,
+   "max": 63.8,
+   "not_302": 0
+  },
+  {
+   "second": 1,
+   "requests": 400,
+   "p95": 8.3,
+   "max": 26.1,
+   "not_302": 0
+  },
+  {
+   "second": 2,
+   "requests": 400,
+   "p95": 6.3,
+   "max": 11.7,
+   "not_302": 0
+  },
+  {
+   "second": 3,
+   "requests": 400,
+   "p95": 6.4,
+   "max": 11.5,
+   "not_302": 0
+  },
+  {
+   "second": 4,
+   "requests": 400,
+   "p95": 6.1,
+   "max": 12.4,
+   "not_302": 0
+  },
+  {
+   "second": 5,
+   "requests": 400,
+   "p95": 6.2,
+   "max": 11.9,
+   "not_302": 0
+  },
+  {
+   "second": 6,
+   "requests": 400,
+   "p95": 8.2,
+   "max": 14.2,
+   "not_302": 0
+  },
+  {
+   "second": 7,
+   "requests": 400,
+   "p95": 7.0,
+   "max": 14.0,
+   "not_302": 0
+  },
+  {
+   "second": 8,
+   "requests": 400,
+   "p95": 7.1,
+   "max": 13.6,
+   "not_302": 0
+  },
+  {
+   "second": 9,
+   "requests": 400,
+   "p95": 6.8,
+   "max": 14.1,
+   "not_302": 0
+  },
+  {
+   "second": 10,
+   "requests": 400,
+   "p95": 6.7,
+   "max": 14.5,
+   "not_302": 0
+  },
+  {
+   "second": 11,
+   "requests": 400,
+   "p95": 7.3,
+   "max": 17.0,
+   "not_302": 0
+  },
+  {
+   "second": 12,
+   "requests": 400,
+   "p95": 6.5,
+   "max": 13.0,
+   "not_302": 0
+  },
+  {
+   "second": 13,
+   "requests": 400,
+   "p95": 6.4,
+   "max": 12.7,
+   "not_302": 0
+  },
+  {
+   "second": 14,
+   "requests": 400,
+   "p95": 6.4,
+   "max": 13.4,
+   "not_302": 0
+  },
+  {
+   "second": 15,
+   "requests": 400,
+   "p95": 6.6,
+   "max": 12.1,
+   "not_302": 0
+  },
+  {
+   "second": 16,
+   "requests": 400,
+   "p95": 5.7,
+   "max": 12.2,
+   "not_302": 0
+  },
+  {
+   "second": 17,
+   "requests": 400,
+   "p95": 6.5,
+   "max": 13.0,
+   "not_302": 0
+  },
+  {
+   "second": 18,
+   "requests": 400,
+   "p95": 6.4,
+   "max": 12.3,
+   "not_302": 0
+  },
+  {
+   "second": 19,
+   "requests": 400,
+   "p95": 6.7,
+   "max": 12.5,
+   "not_302": 0
+  },
+  {
+   "second": 20,
+   "requests": 400,
+   "p95": 6.3,
+   "max": 13.4,
+   "not_302": 0
+  },
+  {
+   "second": 21,
+   "requests": 400,
+   "p95": 6.1,
+   "max": 13.6,
+   "not_302": 0
+  },
+  {
+   "second": 22,
+   "requests": 400,
+   "p95": 6.7,
+   "max": 14.9,
+   "not_302": 0
+  },
+  {
+   "second": 23,
+   "requests": 400,
+   "p95": 5.7,
+   "max": 26.1,
+   "not_302": 0
+  },
+  {
+   "second": 24,
+   "requests": 400,
+   "p95": 6.9,
+   "max": 23.3,
+   "not_302": 0
+  },
+  {
+   "second": 25,
+   "requests": 400,
+   "p95": 6.0,
+   "max": 19.7,
+   "not_302": 0
+  },
+  {
+   "second": 26,
+   "requests": 400,
+   "p95": 5.6,
+   "max": 16.1,
+   "not_302": 0
+  },
+  {
+   "second": 27,
+   "requests": 400,
+   "p95": 6.3,
+   "max": 15.9,
+   "not_302": 0
+  },
+  {
+   "second": 28,
+   "requests": 400,
+   "p95": 5.7,
+   "max": 15.7,
+   "not_302": 0
+  },
+  {
+   "second": 29,
+   "requests": 400,
+   "p95": 7.6,
+   "max": 16.9,
+   "not_302": 0
+  },
+  {
+   "second": 30,
+   "requests": 400,
+   "p95": 7.6,
+   "max": 17.7,
+   "not_302": 0
+  },
+  {
+   "second": 31,
+   "requests": 400,
+   "p95": 5.8,
+   "max": 15.3,
+   "not_302": 0
+  },
+  {
+   "second": 32,
+   "requests": 400,
+   "p95": 6.8,
+   "max": 13.7,
+   "not_302": 0
+  },
+  {
+   "second": 33,
+   "requests": 400,
+   "p95": 7.3,
+   "max": 15.9,
+   "not_302": 0
+  },
+  {
+   "second": 34,
+   "requests": 400,
+   "p95": 6.2,
+   "max": 14.3,
+   "not_302": 0
+  },
+  {
+   "second": 35,
+   "requests": 400,
+   "p95": 6.3,
+   "max": 16.5,
+   "not_302": 0
+  },
+  {
+   "second": 36,
+   "requests": 400,
+   "p95": 7.4,
+   "max": 16.2,
+   "not_302": 0
+  },
+  {
+   "second": 37,
+   "requests": 400,
+   "p95": 6.0,
+   "max": 15.4,
+   "not_302": 0
+  },
+  {
+   "second": 38,
+   "requests": 400,
+   "p95": 6.5,
+   "max": 16.3,
+   "not_302": 0
+  },
+  {
+   "second": 39,
+   "requests": 400,
+   "p95": 6.2,
+   "max": 15.0,
+   "not_302": 0
+  }
+ ],
+ "readings": [
+  {
+   "t": -1.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 0,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 0.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 56,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 1.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 447,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 2.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 848,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 3.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 1248,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 4.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 1649,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 5.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 2048,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 6.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 2450,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 7.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 2850,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 8.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 3250,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 9.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 3652,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 10.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4050,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 11.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4451,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 12.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4851,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 13.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 5251,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 14.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 5651,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 15.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 6050,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 16.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 6448,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 17.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 6851,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 18.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 7248,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 19.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 7650,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 20.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 8051,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 21.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 8451,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 22.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 8852,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 23.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 9251,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 24.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 9653,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 25.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 10052,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 26.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 10452,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 27.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 10852,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 28.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 11252,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 29.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 11653,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 30.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 12053,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 31.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 12453,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 32.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 12853,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 33.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 13254,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 34.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 13653,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 35.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 14053,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 36.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 14453,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 37.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 14853,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 38.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 15254,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 39.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 15652,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 43.0,
+   "clicks": 0,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 16000,
+   "kafka_done": 2202206,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 108.2,
+   "clicks": 11600,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4600,
+   "kafka_done": 2213606,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 109.3,
+   "clicks": 11600,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4600,
+   "kafka_done": 2213606,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 110.5,
+   "clicks": 11600,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4600,
+   "kafka_done": 2213606,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 111.6,
+   "clicks": 11600,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4600,
+   "kafka_done": 2213606,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 112.7,
+   "clicks": 11600,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4600,
+   "kafka_done": 2213606,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 113.9,
+   "clicks": 11600,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4600,
+   "kafka_done": 2213606,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 115.0,
+   "clicks": 11600,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4600,
+   "kafka_done": 2213606,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 116.1,
+   "clicks": 11600,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4600,
+   "kafka_done": 2213606,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 117.3,
+   "clicks": 11600,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4600,
+   "kafka_done": 2213606,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 118.4,
+   "clicks": 11600,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4600,
+   "kafka_done": 2213606,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 119.5,
+   "clicks": 11600,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4600,
+   "kafka_done": 2213606,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 120.7,
+   "clicks": 11600,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 4600,
+   "kafka_done": 2213606,
+   "queues": {},
+   "mailpit": 0
+  },
+  {
+   "t": 121.8,
+   "clicks": 16000,
+   "outbox_waiting": 0,
+   "audit": 0,
+   "kafka_behind": 0,
+   "kafka_done": 2218206,
+   "queues": {},
+   "mailpit": 0
+  }
+ ],
+ "logs": {
+  "api": {
+   "info": 16000
+  },
+  "worker": {
+   "info": 221,
+   "clicks_read_by_worker": 16000,
+   "batches_saved": 80,
+   "error": 5
+  }
+ },
+ "saved": {
+  "rows": 16000,
+  "event_ids": 16000
+ },
+ "checks": [
+  {
+   "check": "Each kill came after a batch was saved and before Kafka was told",
+   "ok": true,
+   "seen": "5 kills; at each one 200, 200, 200, 200, 200 clicks were saved but not acknowledged (1000 in all). Before each, Postgres and Kafka agreed (5 of 5: the run before's batch had been read again), and each batch was caught within 0.47 s of the replies slowing"
+  },
+  {
+   "check": "The next run read that batch again, and no click was saved twice or missed",
+   "ok": true,
+   "seen": "16,000 rows for 16,000 redirects, 16,000 distinct event ids; Kafka had 0 clicks left to save at the end"
+  }
+ ],
+ "skipped_sends": 0,
+ "verdict": "pass"
+}

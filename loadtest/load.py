@@ -165,7 +165,7 @@ def main() -> None:
     parser.add_argument("--processes", type=int, default=4)
     parser.add_argument("--burst", action="store_true", help="the :59 → :00 burst from one IP (run 5)")
     parser.add_argument("--label", required=True)
-    parser.add_argument("--mode", default=os.getenv("LOAD_MODE", "postgres"), help="results folder: postgres or redis")
+    parser.add_argument("--mode", default=os.getenv("LOAD_MODE", "postgres"), help="results folder: postgres, redis or module4")
     args = parser.parse_args()
 
     from monitor import Monitor  # loadtest/monitor.py
@@ -200,7 +200,8 @@ def main() -> None:
         ok_after = sum(1 for sent, _, s in answers if s == 302 and sent >= minute)
         result["burst"] = {"limit": 300, "allowed_before_00": ok_before, "allowed_after_00": ok_after,
                            "allowed_in_4_seconds": ok_before + ok_after}
-    result["postgres"] = asyncio.run(monitor.after(HERE / ".samples.json", result["statuses"].get("302", 0)))
+    result["postgres"] = asyncio.run(monitor.after(HERE / ".samples.json", result["statuses"].get("302", 0), args.seconds))
+    result["queue"] = result["postgres"].pop("queue")  # the click queue's depth over time (redis mode)
     out = HERE / "results" / args.mode / f"{args.label}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=1))
@@ -210,6 +211,10 @@ def main() -> None:
     print(f"  Postgres: max {pg['connections_max']} connections ({pg['active_max']} active) · lock waits seen {pg['lock_wait_samples']} · "
           f"dead tuples rate_limits {pg['tables']['rate_limits']['n_dead_tup']:,} clicks {pg['tables']['clicks']['n_dead_tup']:,} · "
           f"WAL {pg['wal_mb']} MB · clicks saved {pg['clicks_saved']:,} of {pg['clicks_expected']:,}", flush=True)
+    if q := result["queue"]:
+        print(f"  Click queue: at most {q['max_waiting']:,} waiting (at {q['max_waiting_at_s']:g} s) · {q['waiting_at_end_of_load']:,} "
+              f"when the load stopped · empty {q['drained_after_load_s']} s after it · in {q['in_per_s_avg']:,}/s, "
+              f"saved {q['saved_per_s_avg']:,}/s on average", flush=True)
 
 
 if __name__ == "__main__":

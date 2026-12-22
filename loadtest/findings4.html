@@ -1,0 +1,91 @@
+<div class="box">
+<p><b>In short.</b> Module 4 took the click write off the redirect. Under the Module 2 load (1,000 users, 5 minutes)
+the redirect's p95 is 216 ms, against 761 ms in Module 2 and 236 ms in Module 3, while Postgres had at most one busy
+connection. The click queue rose to 13,695 and was empty 2.3 s after the load stopped. Redirects kept answering 302
+through every outage.</p>
+<p>The rest held as the PRD asks. With Postgres down for a minute, cached redirects kept answering and every click
+arrived after. With RabbitMQ down, every event got through once it was back. A worker killed with kill -9 just
+after saving a batch lost nothing and saved nothing twice. A sign-in code went out ahead of 447 waiting digests.
+With the mail server down for 12 minutes, emails were retried at +10 s, +1 min and +10 min, and Retry delivered
+each one exactly once.</p>
+<p>The drills found three bugs in the app, all now fixed with tests. After an outage, the worker stopped taking
+work from RabbitMQ, and an API process stopped sending clicks to Kafka. And an email's Retry could show a
+delivered email as still queued. They also found where clicks can still be lost: the click buffer in each API
+process. That needs a decision (finding 4).</p>
+</div>
+
+<h2>What we found</h2>
+<ol class="findings">
+<li><p><b>Fixed: after RabbitMQ came back, the worker stopped working.</b> The worker stayed up and reconnected,
+but its consumers didn't come back, so audit rows, in-app notifications and emails waited in their queues with
+nobody to take them. The cause was one line: the queues were looked up in a way aio_pika's reconnect doesn't
+remember. Fixed in <code>services/rabbit.py</code>; <code>tests/test_rabbit_outage.py</code> cuts RabbitMQ under a
+consumer and checks that work resumes. <a href="#rabbitmq">The drill, before and after</a>.</p></li>
+
+<li><p><b>Fixed: after Kafka came back, an API process could lose every click.</b> aiokafka numbers each batch it
+sends, so that a retried batch is never stored twice. While Kafka was down it gave up on some waiting batches but
+had already numbered them. After the restart, Kafka refused every later batch from that producer as out of order,
+and aiokafka never recovers from that by itself. One process lost 2,389 clicks after the restart and still held
+1,000 it could never send. Now the API replaces a producer that Kafka refuses for good
+(<code>services/kafka.py</code>), with two tests in <code>tests/test_click_stream.py</code>. This would also have
+happened in production after any Kafka restart, such as an upgrade. <a href="#kafka">The drill, before and
+after</a>.</p></li>
+
+<li><p><b>Fixed: Retry could show a delivered email as still queued.</b> Retry moves the failed emails back into
+the send queue first, and resets their rows to "queued" after. In the mail drill the worker was quicker for one
+of them: it sent the email and wrote "sent" in between, and the reset overwrote that. The email was delivered
+once, but the Email log page would have shown it as queued, with 0 tries, for good. Now Retry resets only rows
+that are still "failed" (<code>services/email_worker.py</code>), with a test in <code>tests/test_emails.py</code>
+that reproduces the race. In the re-run the worker was quicker again for one email, and this time its row kept
+"sent", with 5 tries in all. <a href="#mail">The drill, before and after</a>.</p></li>
+
+<li><p><b>Open: the click buffer can still lose clicks.</b> Each API process keeps up to 1,000 clicks in memory
+while Kafka is down or slow (FR-MQ4). That ran out twice:</p>
+<ul>
+<li><b>Under the Module 2 load, 6,102 clicks (0.32%) were lost</b>, though Kafka itself was fine (3% CPU). The API
+processes were using their cores flat out, so a confirmation sometimes took longer than 200 ms. A single slow
+confirmation makes a process treat Kafka as down for 5 s and send every click to its buffer instead. At about
+1,600 clicks a second per process, the buffer is full in under a second (<a href="#lost">the chart</a>).</li>
+<li><b>In a 60 s Kafka outage at only 40 redirects a second, 229 clicks were lost.</b> The 4 buffers have room for
+4,000 and the outage brought 2,400, but the visits don't split evenly over the processes. The busiest one got about
+half of them, 1,229 for its 1,000 places.</li>
+</ul>
+<p>The limit itself works as FR-MQ4 asks. In the overflow drill (200 redirects a second through a 60 s Kafka outage,
+about 12,000 clicks for 4,000 places), the 4 buffers filled, all 4,000 were re-sent once Kafka was back, and the
+other 8,669 were counted and logged as lost. None went missing without a trace (<a href="#overflow">the
+drill</a>).</p>
+<p>The PRD wants both: a bounded buffer that counts what it drops (FR-MQ4), and "never lose an event" (NFR). The
+smallest change that covers both cases here: treat Kafka as down only after a few slow confirmations in a row, or
+when a connection is refused, not after one slow confirmation; and make the buffer about 20,000 clicks a process
+(tens of MB), so it holds a minute of traffic at these rates. A longer outage at full load would still overflow it.
+Only writing the overflow to a local file would cover that, at the cost of more code.</p></li>
+
+<li><p><b>Open: while Kafka is down, many redirects wait the full 200 ms.</b> Redirect p95 rose from 11 ms to
+202 ms during the outage. Once a second each process retries its buffer, and that retry clears the "Kafka is down"
+mark for every redirect, not only for itself. So for the 200 ms the retry takes, new redirects wait on Kafka too.
+Fix: retry from the buffer without clearing the mark, and clear it only when the retry gets through.</p></li>
+
+<li><p><b>Open: aiokafka floods the log while Kafka is down.</b> During the 60 s outage the 4 API processes wrote
+1.6 million aiokafka ERROR lines ("Unable connect to node"): 142 MB of log in under 3 minutes. The app already logs each
+send that fails, so aiokafka's per-attempt lines could be turned off.</p></li>
+</ol>
+<h3>Fixes to the drills themselves</h3>
+<p>Four first runs were wrong because of the drill, not the app. Each was fixed and run again, and the results
+below are the re-runs.</p>
+<ul class="notes">
+<li><b>Postgres down.</b> The first run happened as the laptop's lid closed, so its last 3 seconds were timed on a
+machine going to sleep. A drill now stops if the computer sleeps.</li>
+<li><b>Mail server down.</b> The first run stopped at its start: two of its steps read the database over one
+connection at once. The crash also showed that a failed drill could leave the lab's Mailpit stopped, because a
+step planned for second 0 still ran after the clean-up. Now a drill's steps are cancelled together when one fails,
+and the clean-up waits for any start or stop still under way (tests in
+<code>tests/test_lab_drills.py</code>).</li>
+<li><b>Sign-in code during a blast.</b> The first run counted the digests sent while the code's own request was
+still running (62 ms) as if they had jumped ahead of the code. It now counts from when the code's email was
+queued.</li>
+<li><b>kill -9.</b> The worker has to die after a batch is saved and before Kafka is told. At full speed that
+moment lasts a fraction of a millisecond, and the first runs, killing at random moments, never hit it once. Now,
+before each kill, the drill waits until Postgres and Kafka agree. Then the lab's switch holds each database reply
+250 ms, and the drill kills the worker inside that gap. Waiting for agreement matters: one run without it counted
+the batch the previous kill had left behind as a new catch.</li>
+</ul>

@@ -27,6 +27,7 @@ import asyncpg
 import httpx
 
 TABLES = ("rate_limits", "clicks")
+DRAIN_SECONDS = 180  # redis mode: after the load, keep watching the click queue until it's empty, at most this long
 
 
 def _dsn() -> str:
@@ -56,6 +57,8 @@ def _kind(command: str) -> str | None:
         return "api"
     if "-m worker" in command:
         return "worker"
+    if "kafka.Kafka" in command and "snip-lab" in command:  # the Module 4 lab's own broker (lab.py), not yours
+        return "kafka"
     if "redis-server" in command:
         return "redis"
     if "loadtest/load.py" in command:
@@ -81,6 +84,51 @@ def _cpu() -> dict:
     return dict(use)
 
 
+async def _queue(start: float, end: float) -> list:
+    """Redis mode (Module 4): the click queue about once a second, read from Kafka itself (not /health, which a
+    busy API answers late): clicks published ("end"), saved ("done": the worker commits a batch only once Postgres
+    has it) and waiting ("behind", the PRD's clicks.write depth). After the load it goes on until the queue is
+    empty, at most DRAIN_SECONDS, to see it drain. A reading Kafka couldn't answer is kept as None."""
+    from services import kafka  # the app's own helper (the System health page uses it too)
+
+    group, topic = kafka.click_writer_group(), kafka.CLICKS.full_name
+    out: list = []
+    await asyncio.sleep(max(0.0, start - time.time()))
+    while (now := time.time()) < end + DRAIN_SECONDS:
+        found = await kafka.progress(group, topic)
+        out.append({"t": round(now - start, 2), **({k: found[k] for k in ("end", "done", "behind")} if found
+                                                    else {"end": None, "done": None, "behind": None})})
+        if now > end + 2 and found and found["behind"] == 0:
+            break  # drained
+        await asyncio.sleep(max(0.0, 1.0 - (time.time() - now)))
+    return out
+
+
+def _queue_summary(queue: list, seconds: float | None) -> dict | None:
+    """The click queue in a few numbers, plus a per-second line for the report's chart."""
+    known = [q for q in queue if q["behind"] is not None]
+    if not known:
+        return None
+    seconds = seconds if seconds is not None else known[-1]["t"]
+    line = []
+    for a, b in zip(known, known[1:]):
+        gap = b["t"] - a["t"]
+        line.append({"t": b["t"], "waiting": b["behind"], "in_per_s": round((b["end"] - a["end"]) / gap),
+                     "saved_per_s": round((b["done"] - a["done"]) / gap)})
+    peak = max(known, key=lambda q: q["behind"])
+    during = [p for p in line if p["t"] <= seconds]
+    at_end = min(known, key=lambda q: abs(q["t"] - seconds))
+    drained = next((q["t"] for q in known if q["t"] > seconds and q["behind"] == 0), None)
+    return {
+        "max_waiting": peak["behind"], "max_waiting_at_s": peak["t"], "waiting_at_end_of_load": at_end["behind"],
+        "drained_at_s": drained, "drained_after_load_s": None if drained is None else round(drained - seconds, 1),
+        "in_per_s_avg": round(sum(p["in_per_s"] for p in during) / max(1, len(during))),
+        "saved_per_s_avg": round(sum(p["saved_per_s"] for p in during) / max(1, len(during))),
+        "saved_per_s_max": max((p["saved_per_s"] for p in line), default=0),
+        "readings": len(known), "readings_failed": len(queue) - len(known), "timeline": line,
+    }
+
+
 class Monitor:
     def __init__(self, base: str):
         self.base = base
@@ -100,7 +148,7 @@ class Monitor:
                 from redis.asyncio import Redis
 
                 r = Redis.from_url(os.environ["REDIS_URL"])
-                await r.flushdb()  # limiter counters, link cache, the click queue
+                await r.flushdb()  # limiter counters, link cache
                 await r.aclose()
             await asyncio.sleep(1.5)  # table statistics reach pg_stat_user_tables about once a second
             self.start = await _snapshot(conn)
@@ -113,6 +161,7 @@ class Monitor:
         async def run():
             conn = await asyncpg.connect(_dsn())
             samples = []
+            queue = asyncio.create_task(_queue(start, end)) if os.getenv("REDIRECT_MODE") == "redis" else None
             try:
                 await asyncio.sleep(max(0.0, start - time.time()))
                 while (now := time.time()) < end + 0.5:
@@ -138,11 +187,11 @@ class Monitor:
                     await asyncio.sleep(max(0.0, 0.5 - (time.time() - now)))
             finally:
                 await conn.close()
-            path.write_text(json.dumps(samples))
+            path.write_text(json.dumps({"postgres": samples, "queue": await queue if queue else []}))
 
         asyncio.run(run())
 
-    async def after(self, samples_path, ok_redirects: int) -> dict:
+    async def after(self, samples_path, ok_redirects: int, seconds: float | None = None) -> dict:
         # redis mode: clicks are saved by the worker from the queue. Wait until it has caught up (at most 2 minutes).
         waited = time.time()
         while time.time() - waited < 120 and (await self._health()).get("click_queue", 0) > 0:
@@ -154,8 +203,9 @@ class Monitor:
             end = await _snapshot(conn)
         finally:
             await conn.close()
-        samples = json.loads(samples_path.read_text())
+        saved = json.loads(samples_path.read_text())
         samples_path.unlink()
+        samples, queue = (saved, []) if isinstance(saved, list) else (saved["postgres"], saved["queue"])
 
         waits = Counter()
         for s in samples:
@@ -191,6 +241,7 @@ class Monitor:
             "commits": end["commits"] - self.start["commits"],
             "clicks_saved": end["clicks"] - self.start["clicks"], "clicks_expected": ok_redirects,
             "clicks_lost_counter": lost, "queue_drained_in_s": drained_in,
+            "queue": _queue_summary(queue, seconds),  # redis mode: the click queue's depth (None in postgres mode)
             "timeline": [{"t": s["t"], "connections": s["connections"], "active": s["active"],
                           "lock_waiters": w} for s, w in zip(samples, lock_waiters)],
             "tables_timeline": [{"t": s["t"], **s["tables"]} for s in samples if "tables" in s],
