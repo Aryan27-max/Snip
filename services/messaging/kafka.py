@@ -22,7 +22,8 @@ from dataclasses import dataclass
 
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, TopicPartition
 from aiokafka.admin import AIOKafkaAdminClient, NewTopic
-from aiokafka.errors import InvalidProducerEpoch, OutOfOrderSequenceNumber, ProducerFenced, UnknownProducerId
+from aiokafka.errors import (InvalidProducerEpoch, KafkaTimeoutError, OutOfOrderSequenceNumber, ProducerFenced,
+                             UnknownProducerId)
 
 import config
 from middleware.logs import get_logger
@@ -100,8 +101,10 @@ async def kafka_ok() -> bool:
 @dataclass
 class _ProducerState:
     producer: AIOKafkaProducer | None = None
-    down_until: float = 0.0  # after a failed start, don't try again before this time
+    down_until: float = 0.0  # Kafka is marked down: redirects skip it until this time ("is Kafka down?" below)
+    start_after: float = 0.0  # a start failed: no new start before this time
     starting: bool = False  # a start is under way: other callers get None meanwhile, never a second producer
+    slow_in_a_row: int = 0  # sends not confirmed in time since the last one that was (see send_was_slow)
 
 
 _producers: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _ProducerState]" = weakref.WeakKeyDictionary()
@@ -114,6 +117,8 @@ _stopping: set[asyncio.Task] = set()  # old producers being stopped in the backg
 # numbering again. Only a new producer (a new producer id, numbered from 0) can send. Found by the Module 4
 # Kafka drill (AC24): one API process lost every click after Kafka came back.
 BROKEN = (OutOfOrderSequenceNumber, InvalidProducerEpoch, ProducerFenced, UnknownProducerId)
+# A send that wasn't confirmed in time: our own limit (KAFKA_SEND_TIMEOUT_MS) or aiokafka's. Kafka may be fine.
+SLOW = (TimeoutError, KafkaTimeoutError)
 
 
 async def producer() -> AIOKafkaProducer | None:
@@ -126,7 +131,7 @@ async def producer() -> AIOKafkaProducer | None:
     state = _producers.setdefault(loop, _ProducerState())
     if state.producer is not None:
         return state.producer
-    if state.starting or time.monotonic() < state.down_until:
+    if state.starting or time.monotonic() < state.start_after:
         return None  # being started (the caller buffers its click instead of waiting), or failed a moment ago
     state.starting = True
     try:
@@ -140,7 +145,8 @@ async def producer() -> AIOKafkaProducer | None:
         try:
             await asyncio.wait_for(candidate.start(), timeout=config.BROKER_TIMEOUT_SECONDS)
         except Exception as exc:
-            state.down_until = time.monotonic() + config.KAFKA_RETRY_SECONDS
+            # Kafka is marked down too, so redirects skip it and the buffer's resend makes the next try, not a visitor.
+            state.start_after = state.down_until = time.monotonic() + config.KAFKA_RETRY_SECONDS
             log.warning("Kafka producer couldn't start (%s); trying again in %ss", type(exc).__name__, config.KAFKA_RETRY_SECONDS)
             try:
                 await candidate.stop()
@@ -174,8 +180,20 @@ async def _stop_quietly(old: AIOKafkaProducer) -> None:
         pass  # it was broken anyway; what it still held is in the buffer
 
 
+# ---------- is Kafka down? (what the redirect asks before sending a click) ----------
+#
+#   a send gets through          Kafka is up: the mark is lifted, the count of slow sends starts again
+#   a send fails with an error   Kafka said no: marked down at once
+#   a send is slow (SLOW)        counted; marked down only after KAFKA_SLOW_SENDS_IN_A_ROW in a row
+#
+# While it's marked down, redirects skip Kafka (their clicks go to the buffer) and only the buffer's resend tries
+# it (services/links/clicks.py, flush_buffer). A failed resend keeps the mark; the first one that gets through
+# lifts it. So redirects never wait on a Kafka that's still down (Module 4 lab, finding 5: when the resend lifted
+# the mark before trying, redirect p95 went from 11 ms to 202 ms during an outage).
+
+
 def mark_down() -> None:
-    """A send failed: skip Kafka for KAFKA_RETRY_SECONDS (the producer keeps reconnecting by itself)."""
+    """Skip Kafka for KAFKA_RETRY_SECONDS (the producer keeps reconnecting by itself)."""
     _producers.setdefault(asyncio.get_running_loop(), _ProducerState()).down_until = time.monotonic() + config.KAFKA_RETRY_SECONDS
 
 
@@ -184,10 +202,23 @@ def is_marked_down() -> bool:
     return state is not None and time.monotonic() < state.down_until
 
 
-def clear_down() -> None:
+def send_worked() -> None:
+    """A click got through: Kafka is up."""
     state = _producers.get(asyncio.get_running_loop())
     if state is not None:
         state.down_until = 0.0
+        state.slow_in_a_row = 0
+
+
+def send_was_slow() -> None:
+    """A click wasn't confirmed in time. Under heavy load that happens to a click now and then while Kafka is
+    fine, so Kafka counts as down only after KAFKA_SLOW_SENDS_IN_A_ROW slow sends with none getting through in
+    between. (It used to be one: under the lab's full load one slow confirmation sent every click of the next
+    second to the buffer, at 1,600 clicks a second per process: Module 4 lab, finding 4.)"""
+    state = _producers.setdefault(asyncio.get_running_loop(), _ProducerState())
+    state.slow_in_a_row += 1
+    if state.slow_in_a_row >= config.KAFKA_SLOW_SENDS_IN_A_ROW:
+        mark_down()
 
 
 async def close_kafka() -> None:

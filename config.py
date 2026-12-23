@@ -89,9 +89,16 @@ BROKER_TIMEOUT_SECONDS = float(os.getenv("BROKER_TIMEOUT_SECONDS", "3"))
 # confirm a click; slower or down, the click goes into this API process's buffer (CLICK_BUFFER_SIZE clicks), which
 # is sent again every second. A full buffer drops the click and counts it as lost (PRD FR-MQ4).
 KAFKA_SEND_TIMEOUT_MS = int(os.getenv("KAFKA_SEND_TIMEOUT_MS", "200"))
-CLICK_BUFFER_SIZE = int(os.getenv("CLICK_BUFFER_SIZE", "1000"))
-# After Kafka fails, the redirect doesn't try it again for this long (straight to the buffer): a broker that's
-# down must not make every visitor wait for a connection attempt. The buffer's own resend keeps trying.
+# 20,000 clicks take about 28 MB. At the lab's full load (about 1,600 clicks a second per API process) that's
+# 12 s of Kafka being down; at 40 redirects a second over 4 processes, over 30 minutes. (It was 1,000: under
+# full load that filled in under a second, Module 4 lab finding 4.)
+CLICK_BUFFER_SIZE = int(os.getenv("CLICK_BUFFER_SIZE", "20000"))
+# Kafka counts as down after an error, or after this many slow sends (no confirmation within KAFKA_SEND_TIMEOUT_MS)
+# in a row: one slow confirmation now and then happens under load while Kafka is fine.
+KAFKA_SLOW_SENDS_IN_A_ROW = int(os.getenv("KAFKA_SLOW_SENDS_IN_A_ROW", "3"))
+# While Kafka is down, the redirect doesn't try it for this long (straight to the buffer): a broker that's down
+# must not make every visitor wait. The buffer's resend tries it every second meanwhile; a failed resend starts
+# this wait again, and the first one that gets through lets redirects back.
 KAFKA_RETRY_SECONDS = float(os.getenv("KAFKA_RETRY_SECONDS", "5"))
 # The click writer (in the worker) saves at most this many clicks per INSERT (PRD FR-MQ5: batches of 200).
 CLICK_BATCH = int(os.getenv("CLICK_BATCH", "200"))

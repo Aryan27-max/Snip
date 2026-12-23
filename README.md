@@ -212,7 +212,9 @@ sequenceDiagram
 With `REDIRECT_MODE=postgres` (the PRD's Module 2 load lab) Redis is left out: the lookup and the click's
 `INSERT` both happen in Postgres during the request. In `redis` mode, if Redis fails or takes over 100 ms, the
 lookup quietly uses Postgres instead. If Kafka is down or takes over 200 ms, the click waits in the API's buffer
-(up to 1,000, sent again every second); only a full buffer loses a click, and `/health` counts it. A click read
+(up to 20,000 per API process, about 28 MB, sent again every second); only a full buffer loses a click, and
+`/health` counts it. Kafka counts as down after an error or 3 slow sends in a row; redirects then skip it until
+the buffer's resend gets through, so no visitor waits on a Kafka that's down. A click read
 twice (the worker died after saving but before committing its offset, or the topic is replayed) is saved once,
 because `clicks.event_id` is unique. Editing, deleting or restoring a link clears its cached answer, so the
 very next click sees the change.
@@ -329,7 +331,7 @@ All settings come from `.env` (see `.env.example`). The main ones:
 | `RATE_LIMIT_TIMEOUT_MS` | A counter check slower than this (100 ms) counts as failed |
 | `TRUSTED_PROXIES` | Addresses allowed to set the client IP with `X-Forwarded-For` (the Next.js proxy) |
 | `REDIRECT_MODE` | `redis` (default: cached lookups, clicks through Kafka to the worker) or `postgres` (Module 2: everything in Postgres) |
-| `KAFKA_SEND_TIMEOUT_MS`, `CLICK_BUFFER_SIZE`, `KAFKA_RETRY_SECONDS` | How long a redirect waits for Kafka (200 ms), how many clicks the API buffers while Kafka is down (1,000), and how long redirects skip Kafka after a failure (5 s) |
+| `KAFKA_SEND_TIMEOUT_MS`, `CLICK_BUFFER_SIZE`, `KAFKA_SLOW_SENDS_IN_A_ROW`, `KAFKA_RETRY_SECONDS` | How long a redirect waits for Kafka (200 ms), how many clicks each API process buffers while Kafka is down (20,000), how many slow sends in a row mark Kafka down (3), and how long redirects then skip it (5 s, started again by each failed resend) |
 | `CLICK_BATCH` | Clicks the worker saves per INSERT (200) |
 | `REDIS_TIMEOUT_MS` | A redirect cache or click-queue call slower than this (100 ms) falls back to Postgres |
 | `REDIS_MAX_CONNECTIONS`, `REDIS_POOL_WAIT_MS` | Redis connections per API process (500), and how long a request waits for a free one (100 ms) |

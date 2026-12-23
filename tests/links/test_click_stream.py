@@ -4,24 +4,28 @@
         again, the writer saves exactly 1,000 rows
   AC15  the writer dies after saving a batch but before telling Kafka (kill -9): exactly one row per click
   AC16  replaying 5,000 clicks it already saved changes no row counts
-  FR-MQ4  Kafka down: still 302, the click waits in the buffer (1,000 at most, then counted as lost) and is sent
-          when Kafka is back
+  FR-MQ4  Kafka down: still 302, the click waits in the buffer (CLICK_BUFFER_SIZE at most, then counted as lost)
+          and is sent when Kafka is back. Kafka counts as down after an error or 3 slow sends in a row, and
+          redirects skip it until the buffer's resend gets through (Module 4 lab, findings 4 and 5)
   FR-MQ5  batches of at most 200, committed to Kafka only after Postgres has them
 
 Runs against the real local Kafka, on the test topic "snip-test-clicks" (each test starts at its end).
 """
 
 import asyncio
+import logging
+import time
 
 import pytest
 from aiokafka import AIOKafkaProducer, TopicPartition
-from aiokafka.errors import OutOfOrderSequenceNumber
+from aiokafka.errors import KafkaConnectionError, OutOfOrderSequenceNumber
 from fastapi.testclient import TestClient
 
 import config
 import helpers
 from helpers import api, drain_clicks, one, skip_old_clicks, sql
 from main import app
+from middleware.logs import QuietRepeats
 from services.links import clicks
 from services.messaging import kafka
 from services.messaging.events import new_event
@@ -247,25 +251,128 @@ def test_when_the_buffer_is_full_a_click_is_lost_and_counted(monkeypatch):
     assert drain_clicks() == 2 and one("SELECT count(*) FROM clicks") == 2
 
 
-def test_a_slow_kafka_times_out_and_the_next_redirects_skip_it_for_a_while(monkeypatch):
+class FakeProducer:
+    """Stands in for the producer: each send does what the next item of `plan` says ("ok", "slow" or an error
+    to raise; the last item repeats). `tries` counts the sends that reached it."""
+
+    def __init__(self, *plan):
+        self.plan, self.tries = list(plan), 0
+
+    async def send_and_wait(self, *args, **kwargs):
+        self.tries += 1
+        step = self.plan.pop(0) if len(self.plan) > 1 else self.plan[0]
+        if step == "slow":
+            await asyncio.sleep(1)  # longer than KAFKA_SEND_TIMEOUT_MS
+        elif isinstance(step, Exception):
+            raise step
+
+
+def use(monkeypatch, fake: FakeProducer) -> None:
     monkeypatch.setattr(config, "KAFKA_SEND_TIMEOUT_MS", 50)
-    tries = []
 
-    class Slow:
-        async def send_and_wait(self, *args, **kwargs):
-            tries.append(1)
-            await asyncio.sleep(1)
+    async def producer():
+        return fake
 
-    async def slow_producer():
-        return Slow()
+    monkeypatch.setattr(kafka, "producer", producer)
 
-    monkeypatch.setattr(kafka, "producer", slow_producer)
+
+def a_click():
+    return new_event("click.recorded", 1, {"link_id": 1})
+
+
+def test_three_slow_sends_in_a_row_make_the_next_redirects_skip_kafka(monkeypatch):
+    fake = FakeProducer("slow")
+    use(monkeypatch, fake)
+
+    async def five_clicks():
+        return [await clicks.send(a_click()) for _ in range(5)]
+
+    assert asyncio.run(five_clicks()) == [False] * 5  # none confirmed in time: they go to the buffer
+    assert fake.tries == 3  # after 3 slow ones in a row, Kafka is skipped (KAFKA_RETRY_SECONDS) instead of waited for
+
+
+def test_a_slow_send_now_and_then_never_makes_redirects_skip_kafka(monkeypatch):
+    # Module 4 lab, finding 4: under full load one confirmation sometimes took longer than 200 ms while Kafka was
+    # fine. That used to mark Kafka down, so every click of the next second went to the buffer, which overflowed.
+    fake = FakeProducer("slow", "ok", "slow", "slow", "ok", "slow", "ok")
+    use(monkeypatch, fake)
+
+    async def seven_clicks():
+        sent = [await clicks.send(a_click()) for _ in range(7)]
+        return sent, kafka.is_marked_down()
+
+    sent, down = asyncio.run(seven_clicks())
+    assert sent == [False, True, False, False, True, False, True] and not down
+    assert fake.tries == 7  # every redirect tried Kafka: never more than 2 slow in a row
+
+
+def test_an_error_from_kafka_makes_the_next_redirects_skip_it_at_once(monkeypatch):
+    fake = FakeProducer(KafkaConnectionError())
+    use(monkeypatch, fake)
 
     async def three_clicks():
-        return [await clicks.send(new_event("click.recorded", 1, {"link_id": 1})) for _ in range(3)]
+        return [await clicks.send(a_click()) for _ in range(3)]
 
-    assert asyncio.run(three_clicks()) == [False, False, False]  # none confirmed in time: they go to the buffer
-    assert tries == [1]  # after the first timeout, Kafka is skipped (KAFKA_RETRY_SECONDS) instead of waited for
+    assert asyncio.run(three_clicks()) == [False] * 3
+    assert fake.tries == 1
+
+
+def test_while_kafka_is_still_down_the_buffers_resend_never_lets_redirects_wait_on_it(monkeypatch):
+    # Module 4 lab, finding 5: the resend used to lift the "down" mark before trying Kafka, so for the 200 ms it
+    # waited, every new redirect waited on Kafka too (p95 11 ms → 202 ms during the outage). Now the mark stays
+    # until a resend gets through.
+    fake = FakeProducer(KafkaConnectionError(), "slow")
+    use(monkeypatch, fake)
+
+    async def outage():
+        await clicks.send(a_click())  # Kafka said no: marked down, the click is buffered
+        clicks.BUFFER.append(a_click())
+
+        async def visitor():
+            await asyncio.sleep(0.01)  # arrives while the resend is waiting on Kafka
+            started = time.monotonic()
+            return await clicks.send(a_click()), time.monotonic() - started
+
+        resent, (sent, took) = await asyncio.gather(clicks.flush_buffer(), visitor())
+        return resent, sent, took, kafka.is_marked_down()
+
+    resent, sent, took, down = asyncio.run(outage())
+    assert (resent, sent, down) == (0, False, True)  # the resend failed; the visitor's send was skipped (to the buffer)
+    assert took < 0.02  # without waiting on Kafka
+    assert fake.tries == 2  # the first send and the resend; the visitor never tried
+    assert len(clicks.BUFFER) == 1
+
+
+def test_once_the_buffers_resend_gets_through_redirects_use_kafka_again(monkeypatch):
+    fake = FakeProducer(KafkaConnectionError(), "ok")
+    use(monkeypatch, fake)
+
+    async def recovery():
+        await clicks.send(a_click())  # marked down
+        clicks.BUFFER.extend([a_click(), a_click()])
+        skipped = await clicks.send(a_click())  # still marked down: skipped
+        resent = await clicks.flush_buffer()  # Kafka is back: the resend gets through and lifts the mark
+        return skipped, resent, kafka.is_marked_down(), await clicks.send(a_click())
+
+    assert asyncio.run(recovery()) == (False, 2, False, True)
+    assert fake.tries == 4 and len(clicks.BUFFER) == 0
+
+
+def test_aiokafka_repeats_are_shown_once_a_minute_with_how_many_were_hidden():
+    now = [0.0]
+    quiet = QuietRepeats(seconds=60, clock=lambda: now[0])
+
+    def line(name, msg="Unable connect to node with id %s: %s"):
+        return logging.LogRecord(name, logging.ERROR, __file__, 1, msg, (1, "refused"), None)
+
+    shown = [quiet.filter(line("aiokafka.conn")) for _ in range(1000)]
+    assert shown.count(True) == 1  # one of the 1,000 reconnect lines
+    assert quiet.filter(line("aiokafka.client", "Unable to update metadata from %s"))  # another kind: shown
+    assert all(quiet.filter(line("snip.services.links.clicks", "Click buffer full (%d)")) for _ in range(5))  # ours: all
+    now[0] = 61
+    record = line("aiokafka.conn")
+    assert quiet.filter(record)
+    assert record.getMessage() == "Unable connect to node with id 1: refused (999 more like this in the last 60 s, not shown)"
 
 
 def test_a_producer_kafka_refuses_for_good_is_replaced_by_a_new_one(monkeypatch):
@@ -296,12 +403,14 @@ def test_a_producer_kafka_refuses_for_good_is_replaced_by_a_new_one(monkeypatch)
     async def two_tries():
         first = await clicks.send(new_event("click.recorded", 1, {"link_id": 1}))
         await asyncio.sleep(0.05)  # the refused producer is stopped in the background
-        kafka.clear_down()  # what the buffer's flush does every second: try Kafka again
-        second = await clicks.send(new_event("click.recorded", 1, {"link_id": 1}))
+        visitor = await clicks.send(new_event("click.recorded", 1, {"link_id": 1}))  # marked down: skipped
+        producers_by_then = len(made)  # the visitor didn't start the new producer (that could take seconds)
+        # What the buffer's flush does every second: try Kafka again, though it's marked down.
+        second = await clicks.send(new_event("click.recorded", 1, {"link_id": 1}), resend=True)
         await kafka.close_kafka()
-        return first, second
+        return first, visitor, producers_by_then, second
 
-    assert asyncio.run(two_tries()) == (False, True)  # refused: buffered; then sent by the new producer
+    assert asyncio.run(two_tries()) == (False, False, 1, True)  # refused: buffered; then sent by the new producer
     assert len(made) == 2 and made[0].stopped
 
 

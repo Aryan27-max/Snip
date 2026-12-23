@@ -20,9 +20,10 @@ How it reaches Postgres (REDIRECT_MODE):
                The click writer in the worker (ClickWriter) reads the topic in batches of up to 200, saves each
                batch with one INSERT per company, commits, and only THEN tells Kafka how far it got (FR-MQ5).
 
-If Kafka is down or slow, the click goes into this API process's buffer (up to CLICK_BUFFER_SIZE, 1,000), and
+If Kafka is down or slow, the click goes into this API process's buffer (up to CLICK_BUFFER_SIZE, 20,000), and
 flush_buffer() sends it again every second until Kafka is back (FR-MQ4). If the buffer is full, the click is
-dropped, logged and counted in "clicks_lost" on /health: the visitor still gets the 302 (FR-R6).
+dropped, logged and counted in "clicks_lost" on /health: the visitor still gets the 302 (FR-R6). When Kafka
+counts as down, and how it's found to be back: services/messaging/kafka.py, "is Kafka down?".
 
 Exactly one row per click (AC9, AC15, AC16): every click has an event_id (a ULID) made once in the redirect.
 clicks.event_id is unique and the writer inserts with ON CONFLICT DO NOTHING, so a click read twice (the writer
@@ -203,26 +204,35 @@ def to_event(visit: Visit) -> Event:
     return event.model_copy(update={"occurred_at": visit.at})
 
 
-async def send(event: Event) -> bool:
+async def send(event: Event, resend: bool = False) -> bool:
     """Sends one click to Kafka and waits for its confirmation (at most KAFKA_SEND_TIMEOUT_MS). True if Kafka has
-    it. False if Kafka is down, slow or was failing a moment ago (then the caller keeps it in the buffer)."""
-    if kafka.is_marked_down():
+    it. False if Kafka is down, slow or marked down (then the caller keeps it in the buffer).
+
+    resend=True is the buffer's resend (flush_buffer), never a visitor's redirect: it tries Kafka even while it's
+    marked down, because that's how we find out Kafka is back. Redirects keep skipping it meanwhile."""
+    if kafka.is_marked_down() and not resend:
         return False
     producer = await kafka.producer()
     if producer is None:
+        if resend:
+            kafka.mark_down()  # still no producer (Kafka unreachable): redirects keep skipping it
         return False
     try:
         async with asyncio.timeout(config.KAFKA_SEND_TIMEOUT_MS / 1000):
             await producer.send_and_wait(kafka.CLICKS.full_name, event.to_bytes(),
                                          key=str(event.payload["link_id"]).encode())  # one link's clicks stay in order
-        return True
     except Exception as exc:
         # A send that timed out may still arrive; sent again from the buffer, it's saved once (event_id).
-        kafka.mark_down()
+        if isinstance(exc, kafka.SLOW) and not kafka.is_marked_down():
+            kafka.send_was_slow()  # Kafka may be fine: down only after a few slow sends in a row
+        else:
+            kafka.mark_down()  # Kafka said no, or a resend found it still down: redirects keep skipping it
         if isinstance(exc, kafka.BROKEN):
             kafka.replace_producer()  # this producer can never send again (kafka.BROKEN says why)
         log.warning("Kafka didn't take a click (%s); buffering it", type(exc).__name__)
         return False
+    kafka.send_worked()
+    return True
 
 
 def keep(event: Event) -> None:
@@ -237,12 +247,12 @@ def keep(event: Event) -> None:
 
 async def flush_buffer() -> int:
     """Sends buffered clicks to Kafka, oldest first, until the buffer is empty or Kafka fails again. Returns how
-    many it sent. The API runs it every second (main.py); it tries Kafka even while redirects are skipping it."""
+    many it sent. The API runs it every second (main.py); it tries Kafka even while redirects are skipping it, and
+    only a send that gets through lets them back (kafka.py, "is Kafka down?")."""
     sent = 0
-    kafka.clear_down()  # the buffer's resend is how we find out Kafka is back
     while BUFFER:
         event = BUFFER[0]
-        if not await send(event):
+        if not await send(event, resend=True):
             break
         BUFFER.popleft()
         sent += 1
