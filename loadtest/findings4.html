@@ -1,17 +1,18 @@
 <div class="box">
 <p><b>In short.</b> Module 4 took the click write off the redirect. Under the Module 2 load (1,000 users, 5 minutes)
-the redirect's p95 is 216 ms, against 761 ms in Module 2 and 236 ms in Module 3, while Postgres had at most one busy
-connection. The click queue rose to 13,695 and was empty 2.3 s after the load stopped. Redirects kept answering 302
-through every outage.</p>
+the redirect's p95 is 221 ms, against 761 ms in Module 2 and 236 ms in Module 3, while Postgres had at most one busy
+connection. The click queue rose to 8,623 and was empty 0.4 s after the load stopped. Redirects kept answering 302
+through every outage, and no click was lost: 1,945,601 saved of 1,945,601.</p>
 <p>The rest held as the PRD asks. With Postgres down for a minute, cached redirects kept answering and every click
 arrived after. With RabbitMQ down, every event got through once it was back. A worker killed with kill -9 just
 after saving a batch lost nothing and saved nothing twice. A sign-in code went out ahead of 447 waiting digests.
 With the mail server down for 12 minutes, emails were retried at +10 s, +1 min and +10 min, and Retry delivered
 each one exactly once.</p>
-<p>The drills found three bugs in the app, all now fixed with tests. After an outage, the worker stopped taking
-work from RabbitMQ, and an API process stopped sending clicks to Kafka. And an email's Retry could show a
-delivered email as still queued. They also found where clicks can still be lost: the click buffer in each API
-process. That needs a decision (finding 4).</p>
+<p>The drills found three bugs in the app, all fixed with tests. After an outage, the worker stopped taking work
+from RabbitMQ, and an API process stopped sending clicks to Kafka. And an email's Retry could show a delivered
+email as still queued. They also found where clicks could still be lost, the click buffer in each API process, and
+two smaller problems while Kafka is down. Phase 25 fixed those three, and Phase 26 ran the full load and both Kafka
+drills again (findings 4 to 6).</p>
 </div>
 
 <h2>What we found</h2>
@@ -39,35 +40,39 @@ that are still "failed" (<code>services/notify/email_worker.py</code>), with a t
 that reproduces the race. In the re-run the worker was quicker again for one email, and this time its row kept
 "sent", with 5 tries in all. <a href="#mail">The drill, before and after</a>.</p></li>
 
-<li><p><b>Open: the click buffer can still lose clicks.</b> Each API process keeps up to 1,000 clicks in memory
-while Kafka is down or slow (FR-MQ4). That ran out twice:</p>
+<li><p><b>Fixed (Phase 25): the click buffer lost clicks.</b> Each API process keeps the clicks Kafka can't take
+yet in memory (FR-MQ4). It had room for 1,000, and that ran out twice in Phase 23:</p>
 <ul>
 <li><b>Under the Module 2 load, 6,102 clicks (0.32%) were lost</b>, though Kafka itself was fine (3% CPU). The API
-processes were using their cores flat out, so a confirmation sometimes took longer than 200 ms. A single slow
-confirmation makes a process treat Kafka as down for 5 s and send every click to its buffer instead. At about
-1,600 clicks a second per process, the buffer is full in under a second (<a href="#lost">the chart</a>).</li>
-<li><b>In a 60 s Kafka outage at only 40 redirects a second, 229 clicks were lost.</b> The 4 buffers have room for
+processes were using their cores flat out, so a confirmation sometimes took longer than 200 ms. One slow
+confirmation made a process treat Kafka as down and send every click to its buffer instead. At about 1,600 clicks a
+second per process, the buffer was full in under a second.</li>
+<li><b>In a 60 s Kafka outage at only 40 redirects a second, 229 clicks were lost.</b> The 4 buffers had room for
 4,000 and the outage brought 2,400, but the visits don't split evenly over the processes. The busiest one got about
 half of them, 1,229 for its 1,000 places.</li>
 </ul>
-<p>The limit itself works as FR-MQ4 asks. In the overflow drill (200 redirects a second through a 60 s Kafka outage,
-about 12,000 clicks for 4,000 places), the 4 buffers filled, all 4,000 were re-sent once Kafka was back, and the
-other 8,669 were counted and logged as lost. None went missing without a trace (<a href="#overflow">the
-drill</a>).</p>
-<p>The PRD wants both: a bounded buffer that counts what it drops (FR-MQ4), and "never lose an event" (NFR). The
-smallest change that covers both cases here: treat Kafka as down only after a few slow confirmations in a row, or
-when a connection is refused, not after one slow confirmation; and make the buffer about 20,000 clicks a process
-(tens of MB), so it holds a minute of traffic at these rates. A longer outage at full load would still overflow it.
-Only writing the overflow to a local file would cover that, at the cost of more code.</p></li>
+<p>Two changes. Kafka now counts as down only after an error, or after 3 slow sends in a row with none getting
+through in between (<code>services/messaging/kafka.py</code>). And each process keeps up to 20,000 clicks, about
+28 MB: 12 s of Kafka being down at full load, over 30 minutes at 40 redirects a second (<code>CLICK_BUFFER_SIZE</code>).</p>
+<p>In the re-runs no click was lost. Under the full load, 311 sends waited over 200 ms; their clicks went to the
+buffer and were sent again, and all 1,945,601 were saved (<a href="#lost">the chart</a>). In the Kafka outage, 7,000
+rows for 7,000 redirects. The busiest process held 1,701 clicks then, more than the old 1,000 places.</p>
+<p>The limit still works as FR-MQ4 asks. The overflow drill now runs with the old 1,000 a process (200 redirects a
+second through a 60 s outage, about 12,000 clicks for 4,000 places): the buffers filled, what they held was sent
+once Kafka was back, and the other 9,094 were counted and logged as lost. None went missing without a trace
+(<a href="#overflow">the drill</a>). With 20,000, a Kafka outage longer than about 12 s at full load would still
+overflow. Only writing the overflow to a local file would cover that, at the cost of more code.</p></li>
 
-<li><p><b>Open: while Kafka is down, many redirects wait the full 200 ms.</b> Redirect p95 rose from 11 ms to
-202 ms during the outage. Once a second each process retries its buffer, and that retry clears the "Kafka is down"
-mark for every redirect, not only for itself. So for the 200 ms the retry takes, new redirects wait on Kafka too.
-Fix: retry from the buffer without clearing the mark, and clear it only when the retry gets through.</p></li>
+<li><p><b>Fixed (Phase 25): while Kafka was down, many redirects waited the full 200 ms.</b> In Phase 23, redirect
+p95 rose from 11 ms to 202 ms during the outage. Once a second each process resends its buffer, and that resend
+lifted the "Kafka is down" mark for every redirect before trying. So for the 200 ms it waited, new redirects waited
+on Kafka too. Now the resend tries Kafka with the mark still on, and only a resend that gets through lifts it. In the
+re-run, p95 was 5.5 ms during the outage (11.3 ms before it), and 2.6 ms in the overflow drill.</p></li>
 
-<li><p><b>Open: aiokafka floods the log while Kafka is down.</b> During the 60 s outage the 4 API processes wrote
-1.6 million aiokafka ERROR lines ("Unable connect to node"): 142 MB of log in under 3 minutes. The app already logs each
-send that fails, so aiokafka's per-attempt lines could be turned off.</p></li>
+<li><p><b>Fixed (Phase 25): aiokafka flooded the log while Kafka was down.</b> In Phase 23's 60 s outage the 4 API
+processes wrote 1.6 million aiokafka ERROR lines ("Unable connect to node"): 142 MB of log in under 3 minutes. Now
+each kind of aiokafka line is written once a minute per process, with how many like it were held back
+(<code>middleware/logs.py</code>). In the re-run: 26 aiokafka lines, and the API's whole log was 0.5 MB.</p></li>
 </ol>
 <h3>Fixes to the drills themselves</h3>
 <p>Four first runs were wrong because of the drill, not the app. Each was fixed and run again, and the results

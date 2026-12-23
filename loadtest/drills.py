@@ -10,7 +10,8 @@ loadtest/env.py, after `python loadtest/lab.py up` and `python loadtest/lab.py d
                code asked for meanwhile is emailed directly
     kafka      the click broker down 60 s (the PRD's "local buffer" drill): redirects still 302; each API process
                keeps its clicks and sends them again after
-    overflow   the same at 200 req/s: where that buffer runs out (clicks past it are counted as lost)
+    overflow   the same at 200 req/s with the old 1,000-click buffer: where it runs out (clicks past it are
+               counted as lost)
     kill       kill -9 the click writer mid-batch, five times: what it hadn't acknowledged comes again; one row per click
     otp        a sign-in code during a 500-email blast: the code goes first (priority)
     mail       the mail server down 12 minutes: retries at +10 s, +1 m, +10 m; the first batch lands in
@@ -52,6 +53,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path[:0] = [str(HERE), str(ROOT)]
 
+import config  # noqa: E402
 import lab  # noqa: E402  (loadtest/lab.py: the lab's Kafka, Mailpit and switches)
 from services.admin import system_health  # noqa: E402
 from services.messaging import kafka, rabbit  # noqa: E402
@@ -428,6 +430,8 @@ def log_counts(path: Path, since: float | None = None, until_: float | None = No
             continue
         level, message = found[2].lower(), found[4]
         counts[level] += 1
+        if found[3].startswith("aiokafka"):
+            counts["aiokafka_lines"] += 1  # its own reconnect lines (finding 6)
         if message.startswith("Kafka didn't take a click"):
             counts["kafka_sends_failed"] += 1
         elif message.startswith("Click buffer full"):
@@ -668,7 +672,7 @@ async def kafka_outage(drill: str, rate: float, seconds: float, down: float, up:
         await asyncio.sleep(5)  # the API's buffers flush every second; give the last ones time
         await reader.settle(start, readings)
         saved = await reader.saved()
-        buffer = int(os.environ.get("CLICK_BUFFER_SIZE", 1000))
+        buffer = int(os.environ.get("CLICK_BUFFER_SIZE", config.CLICK_BUFFER_SIZE))  # what the drill's API got
         result = outage_result(
             drill, f"Stop the lab's Kafka broker (SIGTERM, as `docker compose stop` would) for 60 s while {rate:g} "
             "redirects a second come in, each on its own connection as separate visitors' are (so they spread over "
@@ -679,6 +683,7 @@ async def kafka_outage(drill: str, rate: float, seconds: float, down: float, up:
             "as lost and logged (FR-MQ4), never silently dropped.",
             rate, seconds, answers, marks, readings, stack, start)
         result["warm_up"], result["saved"], result["buffer_per_process"], result["api_processes"] = warm, saved, buffer, 4
+        result["api_log_mb"] = round(stack.api_log.stat().st_size / 1e6, 1)
         # Each flush's size, in order: one per API process that had clicks buffered (how the visits spread out).
         result["flushes"] = [int(n) for n in re.findall(r"Sent (\d+) buffered click", stack.api_log.read_text(errors="replace"))]
         down, up = marks[0]["t"], marks[1]["t"]
@@ -695,6 +700,12 @@ async def kafka_outage(drill: str, rate: float, seconds: float, down: float, up:
                   resent >= during["requests"] * 0.9 and api.get("kafka_sends_failed", 0) >= 1,
                   f"{api.get('kafka_sends_failed', 0)} failed sends logged, then {resent:,} buffered clicks re-sent "
                   f"in {api.get('buffer_flushes', 0)} flushes, for {during['requests']:,} redirects during the outage")
+            check(checks, "Redirects didn't wait on the stopped Kafka", during["p95_ms"] < 50,
+                  f"p95 {during['p95_ms']} ms during the outage, {result['windows']['before']['p95_ms']} ms before (it was "
+                  "202 ms during the outage before Phase 25: the buffer's resend let every redirect wait on Kafka)")
+            check(checks, "aiokafka didn't flood the log", api.get("aiokafka_lines", 0) < 1_000,
+                  f"{api.get('aiokafka_lines', 0):,} aiokafka lines, the API's whole log {result['api_log_mb']} MB (before "
+                  "Phase 25: 1.6 million lines, 142 MB in under 3 minutes)")
             back = caught_up(readings, down, up)
             result["caught_up_after_s"] = back
             check(checks, "No click was lost: each one saved once",
@@ -713,11 +724,14 @@ async def kafka_outage(drill: str, rate: float, seconds: float, down: float, up:
 
 
 async def drill_kafka() -> None:
-    await kafka_outage("kafka", rate=40, seconds=150, down=30, up=90)  # 2,400 clicks: they fit in 4 × 1,000
+    await kafka_outage("kafka", rate=40, seconds=150, down=30, up=90)  # 2,400 clicks: they fit in the buffers
 
 
 async def drill_overflow() -> None:
-    await kafka_outage("overflow", rate=200, seconds=120, down=20, up=80)  # 12,000 clicks for 4,000 places
+    # 12,000 clicks. Each API process now keeps up to 20,000 (Phase 25), which would hold them all, so this drill
+    # gives its API the old 1,000 a process (4,000 places) to see the limit at work: counted and logged (FR-MQ4).
+    os.environ["CLICK_BUFFER_SIZE"] = "1000"
+    await kafka_outage("overflow", rate=200, seconds=120, down=20, up=80)
 
 
 class KafkaTold:

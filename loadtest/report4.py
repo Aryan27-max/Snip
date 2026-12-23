@@ -39,7 +39,8 @@ DRILLS = [
      "The lab's Kafka broker stopped for 60 s; 40 redirects a second, each on its own connection (2,400 clicks: "
      "they fit in the 4 API processes' buffers)"),
     ("overflow", "Kafka down 60 s: past the buffer", "Kafka",
-     "The same at 200 redirects a second: 12,000 clicks for 4 × 1,000 places in the buffers"),
+     "The same at 200 redirects a second, with the buffers set back to their old 1,000 a process (Phase 25 made "
+     "them 20,000, which holds all of it): 12,000 clicks for 4 × 1,000 places"),
     ("kill", "Kill a worker mid-batch", None,
      "<code>kill -9</code> the click writer five times while it works through a backlog"),
     ("mail", "Mail server down", "Mailpit",
@@ -280,7 +281,9 @@ def run4_section(runs: dict) -> str:
         lost_per = {p["second"]: p for p in m4["logs"]["api_per_second"]}
         per = {p["second"]: p["p95"] for p in m4["timeline"]}
         # One above the other, on the same seconds, so a spike in one lines up with the other.
-        parts.append("<h3 id='lost'>Where the lost clicks came from</h3><div class='stack'>"
+        lost_any = m4["logs"]["api"].get("clicks_lost", 0) > 0
+        parts.append(f"<h3 id='lost'>{'Where the lost clicks came from' if lost_any else 'Slow Kafka sends, and no lost clicks'}</h3>"
+                     "<div class='stack'>"
                      + plot("Module 4: redirect p95, each second", seconds, [("p95", "m4", [per.get(s) for s in seconds])],
                             x_label="second of the run", unit="ms", x_ticks=[0, 60, 120, 180, 240, 300], height=180, width=900)
                      + plot("Module 4: clicks lost, and Kafka sends that waited over 200 ms, each second", seconds,
@@ -298,7 +301,7 @@ def run4_section(runs: dict) -> str:
 
 def run4_checks(m4: dict, m2: dict | None) -> dict:
     """Run 4 judged like a drill: the PRD's two expectations for it, and the NFR's "never lose an event"."""
-    q, pg, lost = m4["queue"], m4["postgres"], m4["logs"]["api"]["clicks_lost"]
+    q, pg, lost = m4["queue"], m4["postgres"], m4["logs"]["api"].get("clicks_lost", 0)  # absent when none
     before = f" (Module 2: p95 {num(m2['p95_ms'])} ms, at most {m2['postgres']['active_max']})" if m2 else ""
     checks = [
         {"check": "Redirect p95 no longer tied to Postgres writes", "ok": pg["active_max"] <= 2,
@@ -308,7 +311,10 @@ def run4_checks(m4: dict, m2: dict | None) -> dict:
          "seen": f"up to {num(q['max_waiting'])} clicks waited in Kafka (at {num(q['max_waiting_at_s'])} s); the queue was empty "
                  f"{num(q['drained_after_load_s'], 1)} s after the load stopped"},
         {"check": "No click was lost (the NFR: never lose an event)", "ok": lost == 0,
-         "seen": f"{num(lost)} clicks ({lost / pg['clicks_expected']:.2%}) were logged as lost: full click buffers"},
+         "seen": (f"{num(lost)} clicks ({lost / pg['clicks_expected']:.2%}) were logged as lost: full click buffers" if lost else
+                  f"none: {num(pg['clicks_saved'])} saved of {num(pg['clicks_expected'])}. "
+                  f"{num(m4['logs']['api'].get('kafka_sends_failed', 0))} sends waited over 200 ms for Kafka; their clicks "
+                  "went to the buffer and were sent again")},
     ]
     return {"checks": checks, "verdict": "pass" if all(c["ok"] for c in checks) else "fail"}
 
@@ -672,7 +678,7 @@ def build() -> str:
              if f"{key}-before-fix" in drills]
     tiles = ""
     if m4:
-        lost, expected = m4["logs"]["api"]["clicks_lost"], m4["postgres"]["clicks_expected"]
+        lost, expected = m4["logs"]["api"].get("clicks_lost", 0), m4["postgres"]["clicks_expected"]
         tiles = "".join([
             tile("Redirect p95, Module 2 load", f"{num(m4['p95_ms'])} ms",
                  f"Module 2: {num(m2['p95_ms'])} ms · Module 3: {num(m3['p95_ms'])} ms" if m2 and m3 else ""),
@@ -684,7 +690,9 @@ def build() -> str:
                  f"{', '.join(fixed[:-1]) + ' and ' + fixed[-1] if len(fixed) > 1 else fixed[0]} bugs the first runs found"
                  if fixed else f"run 4 and {len(DRILLS)} failure drills"),
             tile("Clicks lost under that load", num(lost), f"{lost / expected:.2%} of {num(expected)}: counted and logged, "
-                 "but the NFR says never lose an event", "fail"),
+                 "but the NFR says never lose an event", "fail") if lost else
+            tile("Clicks lost under that load", "0", f"all {num(expected)} saved (before the Phase 25 click fixes: "
+                 "6,102 lost)", "pass"),
         ])
     sections = "".join(drill_section(key, title, service, drills) for key, title, service, _ in DRILLS)
     return f"""<!DOCTYPE html>
@@ -692,7 +700,7 @@ def build() -> str:
 <title>Snip · Module 4 lab report</title>
 <style>{css()}</style></head><body><main>
 <h1>Snip · Module 4 lab report</h1>
-<p class="sub">Re-run and break it (PRD v1.2 §19, AC24) · 22 Dec 2026 · one MacBook (Apple M5, 10 cores, 16 GB) running
+<p class="sub">Re-run and break it (PRD v1.2 §19, AC24) · 22 Dec 2026, run 4 and the two Kafka drills again on 23 Dec after the click fixes · one MacBook (Apple M5, 10 cores, 16 GB) running
 everything: the API (4 processes), the worker, Postgres, Redis, RabbitMQ, the lab's own Kafka and Mailpit</p>
 <div class="tiles">{tiles}</div>
 {findings}
