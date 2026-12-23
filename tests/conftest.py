@@ -3,7 +3,7 @@
 Each test run gets its OWN throwaway database, snip_test_<random>: it is made at the start, migrated with
 Alembic, and dropped at the end. The app logs in to it as a throwaway login of the same name, a plain member
 of snip_app (row-level security applies, and it can't become anyone more powerful); it is dropped too. The tests also get their own JWT_SECRET and signing key, and email
-goes nowhere. Your real database (alpha_auth), your Mailpit and keys/snip_signing_key.pem are never touched.
+goes nowhere. Your real database (the one DATABASE_URL names), your Mailpit and keys/snip_signing_key.pem are never touched.
 Redis: the tests use database 15 of your local Redis (the app uses 0) and empty only that one.
 
 Before EVERY test the tables are emptied and refilled with the same small world (see seed() below),
