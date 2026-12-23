@@ -18,6 +18,13 @@ reports) runs through RabbitMQ, so a visitor's redirect never waits on any of it
 - **Login with Snip**: Snip is an OpenID Connect provider. `xyz/` is an example app that uses it.
 - **Admin pages**: Users, Email log, Audit log, and System health for the people who run Snip.
 
+# Technologies 
+<div align="center">
+
+<img src="https://skillicons.dev/icons?i=python,typescript,docker,kafka,rabbitmq,redis,postgres,nextjs,html" />
+
+</div>
+
 ## Architecture
 
 ```mermaid
@@ -286,3 +293,5 @@ wrong redirect addresses.
 - **All 7 failure drills pass**: Postgres, RabbitMQ or Kafka down for 60 s, a full click buffer, the click writer
   killed mid-batch, a sign-in code during a 500-email blast, and the mail server down for 12 minutes.
 - **Reports**: `loadtest/report.html` (Modules 2 and 3) and `loadtest/module4.html` (Module 4).
+
+# **Made with ❤️ by [Aryan Gupta](https://github.com/Aryan27-max)**
