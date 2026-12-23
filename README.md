@@ -294,4 +294,11 @@ wrong redirect addresses.
   killed mid-batch, a sign-in code during a 500-email blast, and the mail server down for 12 minutes.
 - **Reports**: `loadtest/report.html` (Modules 2 and 3) and `loadtest/module4.html` (Module 4).
 
+## Documentation
+
+- **For people**: [`docs/human/`](docs/human/README.md): how to start, how it works, every feature, the API, the
+  database, how it grew, troubleshooting and a glossary.
+- **For AI coding agents**: [`AGENTS.md`](AGENTS.md), then [`docs/agent/`](docs/agent/README.md): every detail,
+  how the project grew, and the guardrails.
+
 # **Made with ❤️ by [Aryan Gupta](https://github.com/Aryan27-max)**

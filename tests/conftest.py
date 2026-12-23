@@ -10,6 +10,7 @@ Before EVERY test the tables are emptied and refilled with the same small world 
 so each test starts clean and the tests can run in any order.
 
 Needs: Postgres running, and the user in DATABASE_URL allowed to create databases (true for a local brew Postgres).
+How it all works, the helpers, and the e2e and XYZ tests: docs/agent/testing.md.
 """
 
 import asyncio
@@ -46,7 +47,8 @@ TEST_REDIS_URL = urlsplit(_real_redis)._replace(path=f"/{TEST_REDIS_DB}").geturl
 KEY_DIR = tempfile.mkdtemp(prefix="snip-test-keys-")
 REPORTS_DIR = tempfile.mkdtemp(prefix="snip-test-reports-")  # the report files the tests build (Phase 21)
 # Same RabbitMQ server and user as the app, but the vhost "snip_test": the tests' queues never mix with the real
-# ones (made with the snip user, see docs/run.md). Kafka: same broker, every topic name starts with "snip-test-".
+# ones (made with the snip user: docs/agent/testing.md, "What the backend tests need"). Kafka: same broker, every
+# topic name starts with "snip-test-".
 _real_rabbit = os.environ.get("RABBITMQ_URL") or _env.get("RABBITMQ_URL") or "amqp://127.0.0.1:5672/snip"
 TEST_RABBITMQ_URL = urlsplit(_real_rabbit)._replace(path="/snip_test").geturl()
 TEST_KAFKA_PREFIX = "snip-test-"
@@ -117,7 +119,7 @@ def _brokers_or_exit() -> None:
     down = [name for name, up in (("rabbitmq", rabbit), ("kafka", kafka)) if not up]
     if down:
         pytest.exit(f"{' and '.join(down)} not reachable for the tests. Start: brew services start {' '.join(down)} "
-                    f"(RabbitMQ also needs the vhost snip_test: see docs/run.md)", returncode=1)
+                    f"(RabbitMQ also needs the vhost snip_test: see docs/agent/testing.md)", returncode=1)
 
 
 def pytest_sessionstart(session):

@@ -3,9 +3,13 @@
 __pycache__/
 *.pyc
 
-# Kept local only: docs and the Postman collection
+# Personal notes stay local (doc/), and so do other Markdown files and the Postman collection.
+# The project docs (docs/), README.md and AGENTS.md are committed.
+/doc/
 *.md
 !README.md
+!/AGENTS.md
+!docs/**/*.md
 *.postman_collection.json
 
 # Local database backups (contain password hashes)
