@@ -1,7 +1,8 @@
 # The database
 
 _Checked against commit `121692a` on 2026-12-23: every table, column, type, default, key, check, index, policy,
-grant and function below was read from the live database at migration `0021`._
+grant and function below was read from the live database at migration `0021`; the indexes were read again at
+`0022` on 2026-12-24._
 
 Snip keeps everything that matters in one Postgres 18 database. Redis, Kafka and RabbitMQ only carry things that can
 be rebuilt or sent again ([`redis.md`](redis.md), [`messaging.md`](messaging.md)). Where the truth lives:
@@ -19,12 +20,12 @@ load lab uses `snip_load`; Docker uses `snip`. To write or check docs, read the 
 | What | Number |
 |---|---|
 | Tables | 29: 28 of the app's, plus `alembic_version` |
-| Migrations | 21 (`0001` … `0021`), all kept on purpose |
+| Migrations | 22 (`0001` … `0022`), all kept on purpose |
 | Row-level security | on 26 tables, all forced; not on `roles`, `rate_limits`, `alembic_version` |
 | Policies | 73, all permissive, all for the role `snip_app` |
 | Functions | 15: 11 run with the owner's rights (`SECURITY DEFINER`), 4 with the caller's |
 | Constraints | 29 primary keys, 26 unique, 63 foreign keys, 43 checks, 187 NOT NULL (Postgres 18 lists these as constraints too) |
-| Indexes | 82: 55 behind keys, 27 others (4 of them unique) |
+| Indexes | 105: 55 behind keys, 50 others (3 of them unique) |
 | Triggers | none: every rule is a constraint, a policy or app code |
 
 ## Two accounts
@@ -166,6 +167,9 @@ erDiagram
   re-adds the check.
 - **Constraint names say what they guard**: `*_same_company` (a pair foreign key), `*_known` (a fixed list), `*_once`
   (one row per something), `*_is_ulid`, `*_is_sha256`, `*_shape`.
+- **Every foreign key has an index that starts with its column**, so deleting or checking a parent row never
+  reads a whole child table. Nullable "who did it" columns get a partial index `WHERE col IS NOT NULL`. The one
+  exception is `users.role_id` (4 roles, never deleted). Added in `0022`; a new foreign key brings its index.
 - **Nothing is deleted to hide it.** Trash is `deleted_at`; disabling is `disabled_at`; a used link keeps its row
   with `used_at`. The audit log is never changed or deleted.
 
@@ -242,7 +246,10 @@ One row per person. A person belongs to exactly one company and has one company 
 - **Checks:**
   - `users_disabled_cant_sign_in`: `(disabled_at IS NULL) OR (NOT is_active)`
   - `users_email_lowercase`: `email = lower(email)`
-- **Other indexes:** `users_company_id_idx` `(company_id)`.
+- **Other indexes:**
+  - `users_company_id_idx` `(company_id)`
+  - `users_disabled_by_fk_idx` `(disabled_by)` where `disabled_by IS NOT NULL`
+  - `users_invited_by_fk_idx` `(invited_by)` where `invited_by IS NOT NULL`
 - **Row-level security:**
   - read (`users_read`): everyone in your company
   - add (`users_add`): an admin or `system`
@@ -337,6 +344,8 @@ Invite links and admin reset links. One per person per purpose: a new one replac
 - **Checks:**
   - `magic_links_purpose_check`: `purpose IN ('invite', 'reset')`
   - `magic_links_resends_in_range`: `(resends >= 0) AND (resends <= 5)`
+- **Other indexes:**
+  - `magic_links_sent_by_fk_idx` `(sent_by)` where `sent_by IS NOT NULL`
 - **Row-level security:** everything (`magic_links_own`, every command): your own links; an admin or `system` any in the
   company.
 - **`snip_app` may:** read, add, change and delete.
@@ -367,7 +376,10 @@ A group of links for one team or campaign. Each person in it has a workspace rol
   - `company_id` → `companies`, cascade
   - `created_by` → `users`, set null
 - **Checks:** `workspaces_name_length`: `(length(btrim(name)) >= 1) AND (length(btrim(name)) <= 60)`.
-- **Other indexes:** `workspaces_live_name_key` unique `(company_id, lower(name))` where `archived_at IS NULL`.
+- **Other indexes:**
+  - `workspaces_archived_by_fk_idx` `(archived_by)` where `archived_by IS NOT NULL`
+  - `workspaces_created_by_fk_idx` `(created_by)` where `created_by IS NOT NULL`
+  - `workspaces_live_name_key` unique `(company_id, lower(name))` where `archived_at IS NULL`
 - **Row-level security:**
   - read (`workspaces_read`): company coordinators and `system` see every one; anyone else only workspaces they're in
   - add (`workspaces_add`): a company coordinator, as `created_by`
@@ -396,7 +408,9 @@ Who is in a workspace, and their role there. A workspace role is never above the
   - `(user_id, company_id)` → `users (id, company_id)`, cascade
   - `(workspace_id, company_id)` → `workspaces (id, company_id)`, cascade
 - **Checks:** `workspace_members_role_known`: `role IN ('coordinator', 'member', 'viewer')`.
-- **Other indexes:** `workspace_members_user_idx` `(user_id)`.
+- **Other indexes:**
+  - `workspace_members_added_by_fk_idx` `(added_by)` where `added_by IS NOT NULL`
+  - `workspace_members_user_idx` `(user_id)`
 - **Row-level security:**
   - read (`workspace_members_read`): admins, coordinators and `system` see every row; anyone else only the rows of
     workspaces they're in
@@ -441,11 +455,12 @@ being set. _Migrations: 0013; `links_read` widened to shared links in 0015._
   - `links_destination_http`: `destination ~* '^https?://'`
   - `links_tags_max`: `cardinality(tags) <= 10`
 - **Other indexes:**
-  - `links_code_key` unique `(code)`
   - `links_code_lower_key` unique `(lower(code))`
+  - `links_deleted_by_fk_idx` `(deleted_by)` where `deleted_by IS NOT NULL`
   - `links_owner_idx` `(owner_id)`
   - `links_tags_idx` GIN `(tags)`
   - `links_trash_idx` `(deleted_at)` where `deleted_at IS NOT NULL`
+  - `links_updated_by_fk_idx` `(updated_by)` where `updated_by IS NOT NULL`
   - `links_workspace_idx` `(workspace_id, created_at)`
 - **Row-level security:**
   - read (`links_read`): company coordinators and `system`; anyone in its workspace; anyone it's shared with (unexpired,
@@ -481,7 +496,9 @@ A link's history: one row per change ("every change is logged"). _Migrations: 00
   - `user_id` → `users`, set null
 - **Checks:** `link_events_action_known`:
   `action IN ('created', 'edited', 'owner_changed', 'trashed', 'restored', 'shared', 'unshared')`.
-- **Other indexes:** `link_events_link_idx` `(link_id, at)`.
+- **Other indexes:**
+  - `link_events_link_idx` `(link_id, at)`
+  - `link_events_user_id_fk_idx` `(user_id)` where `user_id IS NOT NULL`
 - **Row-level security:**
   - read (`link_events_read`): `system`, the link's owner, or a coordinator of its workspace
   - add (`link_events_add`): as yourself, for a link you can see
@@ -543,7 +560,9 @@ person). An expired share stops working by itself: the read rule compares `expir
   - `shared_by` → `users`, set null
   - `(user_id, company_id)` → `users (id, company_id)`, cascade
 - **Checks:** `link_shares_ends_later`: `expires_at > created_at`.
-- **Other indexes:** `link_shares_user_idx` `(user_id, expires_at)`.
+- **Other indexes:**
+  - `link_shares_shared_by_fk_idx` `(shared_by)` where `shared_by IS NOT NULL`
+  - `link_shares_user_idx` `(user_id, expires_at)`
 - **Row-level security:**
   - read (`link_shares_read`): `system`; the Viewer (their own row); a coordinator of the link's workspace; the link's
     owner while a member there
@@ -599,6 +618,9 @@ One Snip Cloud project: an outside app that uses Login with Snip. _Migrations: 0
 - **Foreign keys:**
   - `company_id` → `companies`, delete refused
   - `created_by` → `users`, set null
+- **Other indexes:**
+  - `oauth_clients_company_id_fk_idx` `(company_id)`
+  - `oauth_clients_created_by_fk_idx` `(created_by)` where `created_by IS NOT NULL`
 - **Row-level security:**
   - read (`oauth_clients_read`): everyone in the company
   - everything (`oauth_clients_manage`, every command): an admin, a coordinator or `system`
@@ -648,6 +670,8 @@ The allowlist: who may sign in to the outside app, and as what. _Migrations: 000
   - `user_id` → `users`, cascade
   - `(user_id, company_id)` → `users (id, company_id)`, cascade
 - **Checks:** `project_members_role_check`: `role IN ('admin', 'viewer')`.
+- **Other indexes:**
+  - `project_members_user_id_fk_idx` `(user_id)`
 - **Row-level security:**
   - read (`project_members_read`): everyone in the company
   - everything (`project_members_manage`, every command): an admin, a coordinator or `system`
@@ -672,6 +696,8 @@ Who already pressed Allow for a project, so the consent screen shows once. _Migr
   - `(oauth_client_id, company_id)` → `oauth_clients (id, company_id)`, cascade
   - `user_id` → `users`, cascade
   - `(user_id, company_id)` → `users (id, company_id)`, cascade
+- **Other indexes:**
+  - `oauth_consents_user_id_fk_idx` `(user_id)`
 - **Row-level security:** everything (`oauth_consents_own`, every command): your own rows; an admin or `system` any in
   the company.
 - **`snip_app` may:** read, add, change and delete.
@@ -702,6 +728,9 @@ Login with Snip's one-time codes: made by `POST /oauth/authorize`, swapped once 
   - `(oauth_client_id, company_id)` → `oauth_clients (id, company_id)`, cascade
   - `user_id` → `users`, cascade
   - `(user_id, company_id)` → `users (id, company_id)`, cascade
+- **Other indexes:**
+  - `oauth_codes_oauth_client_id_fk_idx` `(oauth_client_id)`
+  - `oauth_codes_user_id_fk_idx` `(user_id)`
 - **Row-level security:** everything (`oauth_codes_own`, every command): your own codes; an admin or `system` any in the
   company.
 - **`snip_app` may:** read, add, change and delete.
@@ -835,6 +864,7 @@ _Migrations: 0020._
   - `company_id` → `companies`, cascade
   - `user_id` → `users`, cascade
 - **Other indexes:**
+  - `notifications_company_id_fk_idx` `(company_id)`
   - `notifications_feed_idx` `(user_id, id DESC)`
   - `notifications_unread_idx` `(user_id)` where `read_at IS NULL`
 - **Row-level security:**
@@ -863,6 +893,8 @@ A person's choice for one kind of notice: in-app and/or email (FR-N2). No row = 
   - `company_id` → `companies`, cascade
   - `user_id` → `users`, cascade
 - **Checks:** `notification_prefs_security_always_on`: `event_type NOT IN ('sign_in_code', 'password_reset')`.
+- **Other indexes:**
+  - `notification_prefs_company_id_fk_idx` `(company_id)`
 - **Row-level security:**
   - read (`notification_prefs_read`): your own; `system` any (the notification worker)
   - add (`notification_prefs_add`): your own
@@ -892,7 +924,9 @@ rows, never change or delete them. Never delete rows here by hand either. _Migra
   - `actor_id` → `users`, set null
   - `company_id` → `companies`, cascade
 - **Checks:** `audit_log_event_id_is_ulid`: `event_id ~ '^[0-9A-HJKMNP-TV-Z]{26}$'`.
-- **Other indexes:** `audit_log_company_idx` `(company_id, id DESC)`.
+- **Other indexes:**
+  - `audit_log_actor_id_fk_idx` `(actor_id)` where `actor_id IS NOT NULL`
+  - `audit_log_company_idx` `(company_id, id DESC)`
 - **Row-level security:**
   - read (`audit_log_read`): admins and `system`
   - add (`audit_log_add`): only `system` (the audit worker)
@@ -986,8 +1020,11 @@ One report someone asked for (FR-RP1), and how far its build has got: queued →
   - `reports_ready_expires`: `(status NOT IN ('ready', 'expired')) OR (expires_at IS NOT NULL)`
   - `reports_status_known`: `status IN ('queued', 'running', 'ready', 'expired', 'failed', 'cancelled')`
 - **Other indexes:**
+  - `reports_company_id_fk_idx` `(company_id)`
   - `reports_mine_idx` `(requested_by, id DESC)`
+  - `reports_schedule_id_fk_idx` `(schedule_id)` where `schedule_id IS NOT NULL`
   - `reports_waiting_idx` `(id)` where `status = 'queued'`
+  - `reports_workspace_id_fk_idx` `(workspace_id)` where `workspace_id IS NOT NULL`
 - **Row-level security:**
   - read (`reports_read`): your own; `system` any
   - add (`reports_add`): your own, or `system` (the scheduler)
@@ -1022,7 +1059,10 @@ before, as if the person had asked. _Migrations: 0021._
   - `(user_id, company_id)` → `users (id, company_id)`, cascade
   - `(workspace_id, company_id)` → `workspaces (id, company_id)`, cascade
 - **Checks:** `report_schedules_format_known`: `format IN ('pdf', 'csv')`.
-- **Other indexes:** `report_schedules_due_idx` `(next_run_at)`.
+- **Other indexes:**
+  - `report_schedules_company_id_fk_idx` `(company_id)`
+  - `report_schedules_due_idx` `(next_run_at)`
+  - `report_schedules_workspace_id_fk_idx` `(workspace_id)` where `workspace_id IS NOT NULL`
 - **Row-level security:**
   - read (`report_schedules_read`): your own; `system` any
   - add (`report_schedules_add`): your own
@@ -1058,7 +1098,7 @@ none (Alembic makes it)._
 
 | Column | Type | Empty? | Default | What it holds |
 |---|---|---|---|---|
-| `version_num` | varchar(32) |  |  | The current revision, `0021`. |
+| `version_num` | varchar(32) |  |  | The current revision, `0022`. |
 
 - **Keys:** primary key `(version_num)`.
 - **Row-level security:** none.

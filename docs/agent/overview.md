@@ -145,4 +145,4 @@ Each of these was decided on purpose ([`decisions.md`](decisions.md) gives the r
 - **Known limit:** at full load, a Kafka outage longer than about 12 seconds fills each API process's click buffer
   (20,000 clicks); clicks after that are counted as lost and logged, never dropped silently.
   [`known-limits.md`](known-limits.md) lists the rest.
-- **The 21 migrations are kept on purpose**, to show how the database grew. Never squash or rewrite them.
+- **The 22 migrations are kept on purpose**, to show how the database grew. Never squash or rewrite them.

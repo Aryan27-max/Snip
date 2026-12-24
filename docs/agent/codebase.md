@@ -14,7 +14,7 @@ middleware/   runs on every request: who is signed in, permissions, errors, logs
 routes/       the API's addresses, split by area
 services/     the real work, split by area (the worker uses it too)
 database/     the tables and the connections to Postgres and Redis
-alembic/      the database migrations, 0001 to 0021
+alembic/      the database migrations, 0001 to 0022
 templates/    emails and the simple HTML pages the API serves
 tests/        the backend tests, split by area like routes/ and services/
 frontend/     the Snip web app (Next.js)

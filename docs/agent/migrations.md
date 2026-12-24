@@ -2,7 +2,7 @@
 
 _Checked against commit `121692a` on 2026-12-23._
 
-The schema is built by 21 Alembic migrations in `alembic/versions/`, `0001` to `0021`, one straight line: each file's
+The schema is built by 22 Alembic migrations in `alembic/versions/`, `0001` to `0022`, one straight line: each file's
 `down_revision` is the one before it. They are all kept on purpose, so anyone can see how the project grew. **Never
 edit, rename, delete or squash one; fix forward with a new migration** (rule 4 in [`AGENTS.md`](../../AGENTS.md)).
 What the result looks like today: [`database.md`](database.md).
@@ -11,7 +11,7 @@ What the result looks like today: [`database.md`](database.md).
 
 ```bash
 .venv/bin/alembic upgrade head      # apply every migration the database doesn't have yet
-.venv/bin/alembic current           # which migration the database is at (0021)
+.venv/bin/alembic current           # which migration the database is at (0022)
 .venv/bin/alembic history           # the whole chain
 ```
 
@@ -25,11 +25,11 @@ Run them from the project root (`alembic.ini` adds it to the path). How a run wo
   password ([`database.md`](database.md), "Two accounts").
 - Docker: the `migrate` container runs `alembic upgrade head`, then `docker/set_app_password.py`, before the API and
   the worker start.
-- The tests: every run makes a fresh database and applies all 21 migrations from `0001`, so the whole chain is tried
+- The tests: every run makes a fresh database and applies all 22 migrations from `0001`, so the whole chain is tried
   on every run (`tests/conftest.py`).
 - The load lab migrates its own database, `snip_load`, the same way (`loadtest/lab.py`).
 
-## The 21 migrations
+## The 22 migrations
 
 "Data" says what a migration did to rows that already existed. A migration with "none" only added or changed
 structure.
@@ -57,6 +57,7 @@ structure.
 | `0019` | `idempotency_keys` | `idempotency_keys` (Phase 18) | none |
 | `0020` | `outbox_notifications_audit` | `outbox`, `notifications`, `notification_prefs`, `audit_log`; `snip_outbox_companies()` (Phase 20) | none |
 | `0021` | `reports` | `reports`, `report_schedules`; `snip_reports_ahead()`, `snip_report_schedule_companies()` (Phase 21) | none |
+| `0022` | `foreign_key_indexes` | an index behind every foreign key (24, built `CONCURRENTLY`); drops `links_code_key`, which `links_code_lower_key` already covers | none |
 
 Two turns are worth knowing when you read old code or old notes:
 
@@ -107,13 +108,13 @@ A new table with company data, shortened from `0019` and `0021`:
 Who may do what (row-level security, inside one company): a person reads and adds their own; "system" reads all.
 
 Run:   alembic upgrade head
-Undo:  alembic downgrade 0021   (drops things and every row in it)
+Undo:  alembic downgrade 0022   (drops things and every row in it)
 """
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0022"
-down_revision = "0021"
+revision = "0023"
+down_revision = "0022"
 
 APP_ROLE = "snip_app"
 COMPANY = "company_id = snip_company()"
@@ -202,7 +203,7 @@ models don't describe.
 
 | Test | What it proves |
 |---|---|
-| `tests/conftest.py` (every run) | all 21 migrations apply, in order, to an empty database |
+| `tests/conftest.py` (every run) | all 22 migrations apply, in order, to an empty database |
 | `tests/org/test_roles.py`, `test_migration_0006_renames_back_and_forth_keeping_ids` | down to `0005` gives the old role names with the same ids; up again gives the PRD's names |
 | `tests/auth/test_signup.py`, `test_migration_0007_carries_people_over_and_drops_outside_invites` | old-shape people come through `0007` with their work email; an invite to an outside address is dropped; an uppercase email is refused |
 | `tests/auth/test_sessions.py`, `test_migration_0008_down_and_up` | `sessions` goes and comes back; unknown code purposes and non-hash session tokens are refused |

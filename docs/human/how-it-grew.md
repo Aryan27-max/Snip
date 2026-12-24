@@ -93,7 +93,7 @@ still queued.
 - **26:** the load test again, with 1,000 users for 5 minutes: 6,530 requests a second, p95 221 ms, and 0 of
   1,945,601 clicks lost.
 
-## The 21 migrations
+## The 22 migrations
 
 Each migration changes the database one step. They are never edited or squashed, so this list is also the
 database's history.
@@ -121,6 +121,7 @@ database's history.
 | `0019` | Idempotency keys |
 | `0020` | The outbox, notifications and their settings, the audit log |
 | `0021` | Reports and weekly schedules |
+| `0022` | An index behind every foreign key, so deletes never scan a whole table |
 
 ## Old names you may meet
 

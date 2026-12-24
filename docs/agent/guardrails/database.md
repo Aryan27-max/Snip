@@ -8,7 +8,7 @@ Rules for the schema and the data. The details are in [`../database.md`](../data
 ### D1. Never edit, rename, delete or squash a migration
 
 - **Why:** Alembic keeps only the name of the last migration a database ran (`alembic_version`), so it never runs
-  an old one again. The 21 migrations are also the record of how Snip grew: the owner decided to keep them all.
+  an old one again. The 22 migrations are also the record of how Snip grew: the owner decided to keep them all.
 - **If broken:** an edited migration changes new databases (the tests, Docker, the lab) but not the ones that
   already ran it, so they drift apart with no error. A renamed or deleted one breaks the chain, and
   `alembic upgrade` fails everywhere.

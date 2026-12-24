@@ -82,7 +82,7 @@ In `.env`, change these and leave the rest:
 **Build the database**, then switch the app to its own limited account:
 
 ```bash
-.venv/bin/alembic upgrade head          # makes every table, step by step (21 migrations)
+.venv/bin/alembic upgrade head          # makes every table, step by step (22 migrations)
 .venv/bin/python -m database.app_role   # gives snip_app a password and points DATABASE_URL at it
 ```
 

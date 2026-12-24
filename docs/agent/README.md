@@ -28,7 +28,7 @@ Then read the page for the part you are changing (the list at the end).
 | Data | Postgres 18 is the source of truth, under row-level security. Redis caches links and counts rate limits. Kafka carries clicks. RabbitMQ carries all other background work |
 | Processes | API on `:8000`, worker (no port), web app on `:3000`, XYZ on `:3002`, Mailpit (development email) on `:8025` |
 | API | 99 routes: 98 in the OpenAPI docs at `http://127.0.0.1:8000/docs`, plus the public redirect `GET /{code}`, which is left out of them |
-| Database | 28 tables plus `alembic_version`; 21 migrations (`0001` to `0021`); row-level security on 26 tables, 73 policies |
+| Database | 28 tables plus `alembic_version`; 22 migrations (`0001` to `0022`); row-level security on 26 tables, 73 policies |
 | Tests | 774 backend tests (pytest, about 5 minutes), Playwright browser tests in `e2e/`, unit tests in `xyz/tests/` |
 | Status | All 24 acceptance criteria (AC1 to AC24) are met and tested. Load test: 6,530 requests a second, p95 221 ms, 0 of 1,945,601 clicks lost |
 | Built | 2026-12-11 to 2026-12-23: a sign-in service first, then Phases 0 to 26 ([`history.md`](history.md)) |
@@ -70,7 +70,7 @@ Pages without a link are not written yet; the phase that writes them is given.
 | [`architecture.md`](architecture.md) | Processes, layers, a request, the redirect, clicks, background work, outages | ✅ |
 | [`codebase.md`](codebase.md) | Every folder and file, conventions, where to find things | ✅ |
 | [`database.md`](database.md) | Every table, column, key, index, check, function and row-level security policy | ✅ |
-| [`migrations.md`](migrations.md) | The 21 migrations, what each changed, how to add one safely | ✅ |
+| [`migrations.md`](migrations.md) | The 22 migrations, what each changed, how to add one safely | ✅ |
 | [`messaging.md`](messaging.md) | Kafka and RabbitMQ: the topic, exchanges, queues, retries, delays, every event type | ✅ |
 | [`redis.md`](redis.md) | Every Redis key, the link cache, the rate limiter, what happens when Redis is down | ✅ |
 | [`api.md`](api.md) | Every route: who may call it, what it takes and returns, its errors | ✅ |

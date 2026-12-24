@@ -2,7 +2,7 @@
 
 _Checked against commit `121692a` on 2026-12-24._
 
-Snip was built in steps, and the steps are still visible: in the 46 commits, in the 21 migrations (never squashed,
+Snip was built in steps, and the steps are still visible: in the 46 commits, in the 22 migrations (never squashed,
 on purpose: [`migrations.md`](migrations.md)), and in the `Phase N` notes at the top of many files and tests. This
 page tells that story, so old names, old notes and odd corners of the code make sense.
 
