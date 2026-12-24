@@ -30,6 +30,7 @@ Then read the page for the part you are changing (the list at the end).
 | API | 99 routes: 98 in the OpenAPI docs at `http://127.0.0.1:8000/docs`, plus the public redirect `GET /{code}`, which is left out of them |
 | Database | 28 tables plus `alembic_version`; 22 migrations (`0001` to `0022`); row-level security on 26 tables, 73 policies |
 | Tests | 774 backend tests (pytest, about 5 minutes), Playwright browser tests in `e2e/`, unit tests in `xyz/tests/` |
+| CI | GitHub Actions (`.github/workflows/ci.yml`), on every push to `main` and every pull request: the backend tests against real Postgres, Redis, RabbitMQ and Kafka, and the web app's lint and build. Python packages are pinned in `requirements.lock` and `requirements-dev.lock` |
 | Status | All 24 acceptance criteria (AC1 to AC24) are met and tested. Load test: 6,530 requests a second, p95 221 ms, 0 of 1,945,601 clicks lost |
 | Built | 2026-12-11 to 2026-12-23: a sign-in service first, then Phases 0 to 26 ([`history.md`](history.md)) |
 
@@ -39,6 +40,7 @@ Run them from the repository root. Python is always `.venv/bin/python` (3.14, as
 system `python3` is older and can't parse this code.
 
 ```bash
+.venv/bin/pip install -r requirements-dev.lock           # the pinned packages, into .venv (testing.md, "The lock files")
 .venv/bin/pytest                                         # every backend test (needs Postgres, Redis, RabbitMQ, Kafka)
 .venv/bin/pytest tests/links -x                          # one area; stop at the first failure
 .venv/bin/uvicorn main:app --reload --no-proxy-headers   # the API on http://127.0.0.1:8000
@@ -79,7 +81,7 @@ Pages without a link are not written yet; the phase that writes them is given.
 | [`frontend.md`](frontend.md) | The web app's pages, components, API client and permission table | ✅ |
 | [`xyz.md`](xyz.md) | The example app and how it checks Snip's ID tokens | ✅ |
 | [`worker.md`](worker.md) | Every job and consumer in the worker | ✅ |
-| [`testing.md`](testing.md) | How the tests isolate themselves, the helpers, the e2e and XYZ tests | ✅ |
+| [`testing.md`](testing.md) | How the tests isolate themselves, the helpers, the e2e and XYZ tests, CI and the lock files | ✅ |
 | [`load-lab.md`](load-lab.md) | The load tests and failure drills, and their throwaway setup | ✅ |
 | [`history.md`](history.md) | How the project grew, phase by phase | ✅ |
 | [`decisions.md`](decisions.md) | Why things are the way they are, and where we differ from the PRD | ✅ |

@@ -1,4 +1,5 @@
-# For running the tests (pytest). Install with:  pip install -r requirements-dev.txt
+# For running the tests (pytest): the readable list. Install the exact versions in the lock file:
+#   .venv/bin/pip install -r requirements-dev.lock
 -r requirements.txt
 pytest>=8
 zxing-cpp>=2.2  # decodes QR codes in the tests (AC12)

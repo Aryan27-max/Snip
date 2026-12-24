@@ -189,7 +189,7 @@ Standard OpenID Connect: the authorization code flow with PKCE. Companies regist
 | Data | Postgres 16+, Redis 7+ |
 | Messaging | Kafka 4 (KRaft), RabbitMQ 4 |
 | Email | SMTP (Mailpit on your machine) |
-| Tests | pytest, Playwright |
+| Tests | pytest, Playwright; CI on GitHub Actions |
 
 ## Project layout
 
@@ -229,7 +229,7 @@ You need Python 3.12+, Node 22.18+, Postgres 16+, Redis 7+, RabbitMQ 4+, Kafka 4
 [Mailpit](https://mailpit.axllent.org/).
 
 ```bash
-python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+python -m venv .venv && .venv/bin/pip install -r requirements-dev.lock   # exact versions
 cp .env.example .env                       # then fill in your own values
 .venv/bin/alembic upgrade head             # build the database
 .venv/bin/python -m database.app_role      # once: a password for snip_app, the app's database user
@@ -285,6 +285,9 @@ cd e2e && npm install && npx playwright install chromium && npx playwright test
 
 The backend tests focus on attacks: other companies' data, forged tokens and cookies, reused or expired codes,
 wrong redirect addresses.
+
+GitHub runs the backend tests, and the web app's lint and build, on every push to `main` and every pull request
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 
 ## Proven under load
 

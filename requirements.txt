@@ -1,3 +1,6 @@
+# The Python packages the API and the worker need: the readable list, with the lowest version each may be.
+# Installs use exact versions instead: requirements.lock (the Docker image) and requirements-dev.lock (CI, .venv).
+# How to update them: docs/agent/testing.md, "The lock files".
 fastapi>=0.115
 uvicorn[standard]>=0.30
 sqlalchemy[asyncio]>=2.0.36

@@ -65,7 +65,7 @@ brew services start mailpit
 **Install Snip and fill in `.env`:**
 
 ```bash
-python3.14 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+python3.14 -m venv .venv && .venv/bin/pip install -r requirements-dev.lock   # the exact versions Snip is tested with
 cp .env.example .env
 .venv/bin/python -c "import secrets; print(secrets.token_urlsafe(48))"   # a value for JWT_SECRET
 ```
@@ -167,7 +167,9 @@ cd xyz && npm test      # XYZ's checks of Snip's ID tokens
 ```
 
 The backend tests make their own throwaway database and never touch yours. Don't run them while a load-lab drill
-runs: both use the vhost `snip_test`. The browser tests run against the Docker stack:
+runs: both use the vhost `snip_test`. GitHub runs them too, with the web app's lint and build, on every push to
+`main` and every pull request ([`../agent/testing.md`](../agent/testing.md), "CI"). The browser tests run against
+the Docker stack:
 
 ```bash
 INVITE_RESEND_SECONDS=1 docker compose up --build -d

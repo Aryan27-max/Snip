@@ -23,6 +23,7 @@ e2e/          browser tests (Playwright)
 loadtest/     the load tests and failure drills, on a throwaway setup
 docker/       container start-up helpers
 docs/         these pages (agent/) and the simpler ones (human/)
+.github/      CI: the workflow GitHub runs on every push to main and every pull request
 ```
 
 ## The areas
@@ -54,12 +55,14 @@ ones who ask for them; and the admin's Email log route is `routes/notify/emails.
 | `main.py` | Starts the API: makes the FastAPI app, adds the error handlers and the request logger, plugs in every router (the redirect last), connects the brokers, and serves `/health` |
 | `worker.py` | Starts the background worker: the timed jobs and the RabbitMQ consumers |
 | `config.py` | Reads every setting from `.env` once, so the rest of the code says `config.X`. Bad values stop the start with a clear error |
-| `requirements.txt` | The Python packages the app needs |
+| `requirements.txt` | The Python packages the app needs: the readable list, with the lowest version of each |
 | `requirements-dev.txt` | Adds pytest, and zxing-cpp to decode QR codes in the tests |
+| `requirements.lock` | Every package `requirements.txt` brings, at one exact version: what the `Dockerfile` installs ([`testing.md`](testing.md), "The lock files") |
+| `requirements-dev.lock` | The same for `requirements-dev.txt`: what CI and your `.venv` install |
 | `pytest.ini` | Test settings (`-q` is already on) |
 | `alembic.ini` | Alembic's settings |
 | `.env.example` | Every setting with a safe example value. Copy it to `.env` and fill it in |
-| `Dockerfile` | Builds the API image; the worker and the migration step run from the same image |
+| `Dockerfile` | Builds the API image from `requirements.lock`; the worker and the migration step run from the same image |
 | `docker-compose.yml` | The whole stack on one machine: Postgres, Redis, RabbitMQ, Kafka, Mailpit, the migrations, the API, the worker and the web app |
 | `.dockerignore` | What never goes into an image: secrets, local data, what the image doesn't need |
 | `.gitignore` | What git never stores (see "Only on your machine" below) |
@@ -67,6 +70,7 @@ ones who ask for them; and the admin's Email log route is `routes/notify/emails.
 | `AGENTS.md` | The short entry point for AI coding agents; it points here |
 | `LICENSE` | The project's license |
 | `.vscode/settings.json` | Makes VS Code's terminal load `.env` |
+| `.github/workflows/ci.yml` | CI: the backend tests against real Postgres, Redis, RabbitMQ and Kafka, and the web app's lint and build ([`testing.md`](testing.md), "CI") |
 
 ## alembic/: the database, change by change
 
@@ -421,4 +425,6 @@ Git ignores these, and they must stay out of every commit:
 | add a page | `frontend/src/app/<address>/page.tsx`; the sidebar is in `frontend/src/components/AppShell.tsx` |
 | change the error shape | `middleware/errors.py`, and `frontend/src/lib/api.ts`, which reads it |
 | change the containers | `docker-compose.yml`, `Dockerfile`, `docker/`, `frontend/Dockerfile` |
+| add or update a Python package | `requirements.txt` or `requirements-dev.txt`, then both lock files ([`testing.md`](testing.md), "The lock files") |
+| change what CI runs | `.github/workflows/ci.yml` |
 | measure performance or test an outage | `loadtest/`, never against the real database |

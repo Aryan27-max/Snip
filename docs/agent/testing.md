@@ -1,11 +1,14 @@
 # Testing
 
-_Checked against commit `121692a` on 2026-12-24._
+_Checked against commit `39ba775` on 2026-12-24._
 
 Three sets of tests: the backend's (pytest, in `tests/`), the web app's main flows in a real browser (Playwright, in
-`e2e/`), and XYZ's (Node's test runner, in `xyz/tests/`). The last full backend run, on 2026-12-23, passed all 774.
+`e2e/`), and XYZ's (Node's test runner, in `xyz/tests/`). The last full backend run, on 2026-12-24, passed all 774.
+GitHub runs the backend tests, and the web app's lint and build, on every push to `main` and every pull request
+([CI](#ci), below). Every install takes its Python packages from the [lock files](#the-lock-files).
 
 ```bash
+.venv/bin/pip install -r requirements-dev.lock    # the pinned packages: once, and again when a lock file changes
 .venv/bin/pytest                                  # every backend test
 .venv/bin/pytest tests/auth                       # one folder
 .venv/bin/pytest tests/links/test_redirects.py -k gone    # one file, tests whose names match
@@ -22,6 +25,7 @@ ps -axo pid,command | grep -E "loadtest/|drills\.py|python -m worker|uvicorn" | 
 
 ## What the backend tests need
 
+- **The pinned packages** in `.venv`, from `requirements-dev.lock` (the command above).
 - **Postgres** running, and the owner account (`MIGRATIONS_DATABASE_URL`, else `DATABASE_URL`) allowed to create
   databases and roles. A local Homebrew Postgres is.
 - **Redis**, **RabbitMQ** and **Kafka** running. The run stops at once with a message saying which is down.
@@ -142,3 +146,69 @@ afterwards.
 
 `cd xyz && npm test` runs 22 tests: every check XYZ makes on Snip's ID token, and its signed cookies
 ([`xyz.md`](xyz.md)).
+
+## CI
+
+`.github/workflows/ci.yml` runs on GitHub (GitHub Actions) on every push to `main` and every pull request. The
+"Run workflow" button in the repository's Actions tab runs it by hand, on any branch. Two jobs run side by side:
+
+| Job | Steps | The same on your machine |
+|---|---|---|
+| **Backend tests** | Python 3.14, as in the `Dockerfile`. Installs `requirements-dev.lock` into `.venv`, checks the lock files (below), runs `.venv/bin/pytest` | `.venv/bin/pytest` |
+| **Web app lint and build** | Node 24, as in `frontend/Dockerfile`. In `frontend/`: `npm ci`, `npm run lint`, `npm run build` | the same three commands |
+
+The backend job first starts Postgres 18, Redis 8, RabbitMQ 4.4 (with its management API, which System health
+reads) and Kafka 4.4 in containers, from the images in `docker-compose.yml`, and waits until each one's health
+check passes. They live only as long as the run. `tests/conftest.py` then works as it does on a laptop: its own
+database and login, Redis database 15, the vhost `snip_test` and topics named `snip-test-*`. RabbitMQ makes the
+vhost when it starts (`RABBITMQ_DEFAULT_VHOST`), with every permission on it for the user `snip`.
+
+- **No real secret is used.** The Postgres and RabbitMQ passwords in the file (`ci-only-not-a-secret`) belong to
+  containers only that run can reach, and the tests make their own `JWT_SECRET` and signing key. Never copy a
+  `.env` value into the workflow. A real secret, if CI ever needs one, goes in the repository's Actions secrets.
+- **Row-level security still applies.** The Postgres user `snip` is a superuser there, as the database's owner,
+  but the app logs in as the run's own plain member of `snip_app`, as everywhere else.
+- **The actions are pinned to a commit**, with the version in a comment: a tag like `v7` can later point at other
+  code. To move one to a new release, put in that release's commit, and change the comment:
+  `gh api repos/actions/checkout/commits/v7.0.1 --jq .sha` prints the one for `actions/checkout` v7.0.1.
+- The workflow may only read the repository (`permissions: contents: read`). A newer push to a pull request stops
+  the run still going for its older commit; every push to `main` gets a full run of its own.
+- Not in CI: the Playwright tests, which need the whole Docker stack, and XYZ's tests.
+
+When a run fails, open it in the Actions tab: each step has its own log, and pytest names the failing test. Run
+the same command on your machine to see it there.
+
+## The lock files
+
+`requirements.txt` and `requirements-dev.txt` are the readable lists: what Snip uses, each with the lowest version
+it may be (`>=`). A lock file pins every package, the ones those pull in too, to one exact version (`==`), so every
+install gets the packages the tests passed with, and a new release can't change a build overnight.
+
+| File | Holds | Installed by |
+|---|---|---|
+| `requirements.lock` | every package the API and the worker need | the `Dockerfile`, so the API image has no test tools |
+| `requirements-dev.lock` | the same, with the same versions, plus pytest and zxing-cpp and what they need | CI, and your `.venv` |
+
+They are plain `pip freeze` output from a fresh venv that holds one list and nothing else, so no extra tool is
+needed. The trade-off: no comment says why each package is there, and there are no hashes. The locks come out the
+same on macOS and Linux, so one pair serves your laptop, CI and the Docker image.
+
+**Adding or updating a package:** change the `.txt` file, remake both locks in a throwaway venv, install them into
+`.venv`, and run the tests. Commit the `.txt` and both `.lock` files together.
+
+```bash
+rm -rf /tmp/snip-lock && .venv/bin/python -m venv /tmp/snip-lock
+/tmp/snip-lock/bin/pip install -r requirements.txt && /tmp/snip-lock/bin/pip freeze > requirements.lock
+/tmp/snip-lock/bin/pip install -r requirements-dev.txt && /tmp/snip-lock/bin/pip freeze > requirements-dev.lock
+rm -rf /tmp/snip-lock
+.venv/bin/pip install -r requirements-dev.lock && .venv/bin/pytest
+```
+
+As written, every package moves to the newest version its list allows. To add one package and keep the rest as
+they are, add `-c requirements-dev.lock` to both `pip install` lines. If pip then reports a conflict, the new package
+needs a newer version of one already locked: leave `-c` out.
+
+CI checks that the locks still match the lists. `pip install --no-index` may download nothing, so it fails if a
+`.txt` file asks for a package its lock file didn't install, or for a version the lock doesn't have; the runtime
+lock is checked in a venv of its own, as the Docker image installs it. `pip check` then confirms that no installed
+package misses one it depends on.

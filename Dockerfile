@@ -9,8 +9,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app
 
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# The exact versions in requirements.lock, not the ranges in requirements.txt: every build installs the same
+# packages that the tests passed with (docs/agent/testing.md, "The lock files").
+COPY requirements.lock .
+RUN pip install --no-cache-dir -r requirements.lock
 
 COPY . .
 RUN chmod 0755 docker/entrypoint.sh \

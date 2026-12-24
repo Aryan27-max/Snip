@@ -128,7 +128,8 @@ the only one the API trusts for `X-Forwarded-For` ([`config.md`](config.md)).
 
 The web app has no unit tests of its own. The Playwright tests in `e2e/` drive it in a real browser against a
 running stack, and `tests/org/test_roles.py` keeps its permission table in step with the backend's
-([`testing.md`](testing.md)).
+([`testing.md`](testing.md)). CI runs `npm ci`, `npm run lint` and `npm run build` on Node 24 on every push to
+`main` and every pull request ([`testing.md`](testing.md), "CI").
 
 ## Changing it
 

@@ -1,0 +1,138 @@
+# Continuous integration (docs/agent/testing.md, "CI"). On every push to main and every pull request, GitHub:
+#   backend   installs the pinned Python packages and runs every backend test against real Postgres, Redis,
+#             RabbitMQ and Kafka, in containers made for this run only;
+#   web app   installs the web app's packages from its lock file, lints it and builds it.
+#
+# No real value or secret is used. The two passwords below are throwaways for containers that only this job can
+# reach and that are deleted when it ends; the tests make their own JWT secret and signing key (tests/conftest.py).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: # the "Run workflow" button in the Actions tab: run it by hand on any branch
+
+# The jobs only read the code: they push nothing and comment on nothing.
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run still going for its older commit (same group: the pull request's
+# ref). Any other run gets a group of its own (its run id), so every push to main is tested to the end.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30 # the tests take about 5 minutes on a laptop: the rest is room for a slower runner
+    # The same images as docker-compose.yml. GitHub starts them first and waits until each one's health check
+    # passes; the steps reach them on 127.0.0.1.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: snip # a superuser: conftest.py makes the test database and the test login with it
+          POSTGRES_PASSWORD: ci-only-not-a-secret
+          POSTGRES_DB: snip
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U snip -d snip"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+      rabbitmq:
+        image: rabbitmq:4.4-management-alpine
+        env:
+          RABBITMQ_DEFAULT_USER: snip
+          RABBITMQ_DEFAULT_PASS: ci-only-not-a-secret
+          RABBITMQ_DEFAULT_VHOST: snip_test # the tests' vhost; the snip user may do anything in it
+        ports: ["5672:5672", "15672:15672"] # AMQP, and the management API that System health reads
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+      kafka:
+        image: apache/kafka:4.4.0
+        # docker-compose.yml's settings, except two: clients are sent back to 127.0.0.1:9092, the port published
+        # here, and the data stays in the image's default folder (no volume).
+        env:
+          KAFKA_NODE_ID: "1"
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:9092
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+          KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false" # Snip makes its own topics
+        ports: ["9092:9092"]
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+    # Where tests/conftest.py finds the services. From these it makes the run's own database and login, and uses
+    # Redis database 15, the vhost snip_test and topics named snip-test-*, exactly as on a laptop.
+    env:
+      DATABASE_URL: postgresql+asyncpg://snip:ci-only-not-a-secret@127.0.0.1:5432/snip
+      REDIS_URL: redis://127.0.0.1:6379/0
+      RABBITMQ_URL: amqp://snip:ci-only-not-a-secret@127.0.0.1:5672/snip_test
+      KAFKA_BOOTSTRAP_SERVERS: 127.0.0.1:9092
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing here pushes, so the token isn't left in .git/config
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14" # as in the Dockerfile
+          cache: pip
+          cache-dependency-path: requirements*.lock
+      - name: Install the pinned packages
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements-dev.lock
+      - name: Check that the lock files hold everything the requirements files ask for
+        # --no-index: pip may download nothing, so this fails if a lock file misses a package or pins a version
+        # its .txt file no longer allows. The second venv holds only requirements.lock, as the Docker image does.
+        run: |
+          .venv/bin/pip install --no-index -r requirements-dev.txt
+          .venv/bin/pip check
+          python -m venv "$RUNNER_TEMP/runtime"
+          "$RUNNER_TEMP/runtime/bin/pip" install -r requirements.lock
+          "$RUNNER_TEMP/runtime/bin/pip" install --no-index -r requirements.txt
+          "$RUNNER_TEMP/runtime/bin/pip" check
+      - name: Run the backend tests
+        run: .venv/bin/pytest
+
+  web:
+    name: Web app lint and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24" # as in frontend/Dockerfile
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install the packages in package-lock.json
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Build
+        run: npm run build

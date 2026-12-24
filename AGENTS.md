@@ -10,6 +10,7 @@ else. Never break a rule in [`docs/agent/guardrails/`](docs/agent/guardrails/REA
 ## Commands
 
 ```bash
+.venv/bin/pip install -r requirements-dev.lock           # the pinned Python packages, into .venv
 .venv/bin/pytest                                         # backend tests (Postgres, Redis, RabbitMQ, Kafka running)
 .venv/bin/uvicorn main:app --reload --no-proxy-headers   # API on :8000
 .venv/bin/python -m worker                               # background worker

@@ -19,3 +19,4 @@ loadtest/results/
 tests/
 loadtest/
 e2e/
+.github/
