@@ -5,6 +5,9 @@
 keys/
 backups/
 report_files/
+# Local notes and tool settings: git-ignored, so a build from a local checkout must skip them too.
+doc/
+.claude/
 .venv/
 **/__pycache__/
 .pytest_cache/
